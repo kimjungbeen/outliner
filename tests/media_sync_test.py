@@ -1,5 +1,6 @@
 """다른 창에서 고쳐 화면을 다시 그려도 재생 중인 영상·오디오가 끊기지 않는지. 사용: python3 tests/media_sync_test.py <앱 포트>"""
 import struct, sys, time, requests, subprocess, os, tempfile
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 B=f"http://127.0.0.1:{sys.argv[1]}"
 rate=8000; data=b"\x00\x00"*rate*30

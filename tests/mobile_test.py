@@ -1,6 +1,7 @@
 """모바일 보조 키(Termux extra keys 형식) 테스트 (터치 화면 흉내). 사용: python3 tests/mobile_test.py <앱 포트>"""
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 PORT = int(sys.argv[1]); BASE = f"http://127.0.0.1:{PORT}"
 fails = []
@@ -54,7 +55,7 @@ with sync_playwright() as p:
     tapb('[data-mod=ctrl]'); tapb('[data-mod=ctrl]')
     check("⌘ 두 번 = 고정", pg.locator("#mbar [data-mod=ctrl].lock").count() == 1)
     pg.keyboard.insert_text("."); pg.wait_for_timeout(700)
-    check("고정된 ⌘ + . = 줌인", pg.evaluate("location.hash") == f"#{ids[0]}", pg.evaluate("location.hash"))
+    check("고정된 ⌘ + . = 줌인", pg.evaluate("location.hash.split('/')[0]") == f"#{ids[0]}", pg.evaluate("location.hash.split('/')[0]"))
     check("고정은 계속 켜져 있음", pg.locator("#mbar [data-mod=ctrl].on").count() == 1)
     tapb('[data-mod=ctrl]')
     check("한 번 더 누르면 해제", pg.locator("#mbar [data-mod].on").count() == 0)
@@ -73,10 +74,10 @@ with sync_playwright() as p:
     pg.goto(f"{BASE}/#{R}"); pg.wait_for_selector("#tree .text"); pg.wait_for_timeout(300)
     pg.locator("#tree .text", has_text="둘째").tap(); pg.wait_for_timeout(200)
     tapb('[data-mod=ctrl]'); pg.keyboard.insert_text("."); pg.wait_for_timeout(800)
-    check("⌘ + . 안으로(줌인)", pg.evaluate("location.hash") == f"#{ids[1]}" and "둘째" in pg.inner_text("#title"), pg.evaluate("location.hash"))
+    check("⌘ + . 안으로(줌인)", pg.evaluate("location.hash.split('/')[0]") == f"#{ids[1]}" and "둘째" in pg.inner_text("#title"), pg.evaluate("location.hash.split('/')[0]"))
     pg.locator("#title").tap(); pg.wait_for_timeout(200)
     tapb('[data-mod=ctrl]'); pg.keyboard.insert_text(","); pg.wait_for_timeout(800)
-    check("⌘ + , 밖으로(줌아웃)", pg.evaluate("location.hash") == f"#{R}", pg.evaluate("location.hash"))
+    check("⌘ + , 밖으로(줌아웃)", pg.evaluate("location.hash.split('/')[0]") == f"#{R}", pg.evaluate("location.hash.split('/')[0]"))
     # ← → : 커서를 옮기고, 끝에서 한 번 더 누르면 이웃 항목으로
     pg.locator("#tree .text", has_text="첫째").tap(); pg.wait_for_timeout(200)
     pg.evaluate("(() => { const t = document.activeElement; getSelection().collapse(t.firstChild, 1); })()")
@@ -86,6 +87,40 @@ with sync_playwright() as p:
     check("→ 끝에서 다음 항목으로", pg.evaluate("document.activeElement.textContent") == "둘째")
     tapb('[data-k=LEFT]')
     check("← 한 글자 왼쪽", pg.evaluate("getSelection().anchorOffset") == 0 or pg.evaluate("document.activeElement.textContent") == "첫째")
+    # 키 글자: 아이콘 대신 글자 (texts/ko.json app.mobile.cap_*)
+    caps = pg.eval_on_selector_all("#mbar .mbar-row button", "bs => bs.map(b => b.textContent)")
+    check("보조 키가 글자로", caps == ["Tab", "Shift", "Ctrl", "Opt", "Cmd", "Left", "Up", "Down", "Right"], str(caps))
+    check("글자가 단추 밖으로 넘치지 않음", all(b.evaluate("e => e.scrollWidth <= e.clientWidth") for b in pg.locator("#mbar button").all()))
+    # 여러 항목 고르기 (터치): 점 길게 누르기 → 누를 때마다 넣고 빼기 · Shift 켜고 누르면 범위 · Cmd 켜고 누르면 하나씩
+    pg.goto(f"{BASE}/#{R}"); pg.wait_for_selector("#tree .text"); pg.wait_for_timeout(300)
+    sel = lambda: pg.eval_on_selector_all("#tree .row.selected .text", "ts => ts.map(t => t.textContent)")
+    def longpress(txt):
+        b = pg.locator("#tree .row", has=pg.locator(".text", has_text=txt)).locator(".bullet").first.bounding_box()
+        cdp = ctx.new_cdp_session(pg); pt = [{"x": b["x"] + b["width"] / 2, "y": b["y"] + b["height"] / 2}]
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": pt}); pg.wait_for_timeout(650)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}); pg.wait_for_timeout(300)
+    longpress("첫째")
+    check("점 길게 누르기 = 그 항목 고르기 (줌인 안 함)", sel() == ["첫째"] and pg.evaluate("location.hash.split('/')[0]") == f"#{R}", f"{sel()} {pg.evaluate('location.hash')}")
+    check("선택 막대 보임", pg.locator("#selbar").is_visible())
+    pg.locator("#tree .text", has_text="셋째").tap(); pg.wait_for_timeout(250)
+    check("고르는 중 누르기 = 넣기", sel() == ["첫째", "셋째"], str(sel()))
+    check("글자 칸에 커서가 들어가지 않음 (키보드 안 올라옴)", not pg.evaluate("document.activeElement?.isContentEditable"))
+    pg.locator("#tree .text", has_text="첫째").tap(); pg.wait_for_timeout(250)
+    check("한 번 더 누르면 빼기", sel() == ["셋째"], str(sel()))
+    pg.locator("#sel-clear").tap(); pg.wait_for_timeout(250)
+    check("✕ = 해제", sel() == [])
+    pg.locator("#tree .text", has_text="첫째").tap(); pg.wait_for_timeout(200)
+    tapb('[data-mod=shift]'); pg.locator("#tree .text", has_text="셋째").tap(); pg.wait_for_timeout(300)
+    check("Shift 켜고 누르기 = 범위", sel() == ["첫째", "둘째", "셋째"], str(sel()))
+    check("Shift는 한 번 쓰면 꺼짐", pg.locator("#mbar [data-mod].on").count() == 0)
+    pg.locator("#tree .text", has_text="둘째").tap(); pg.wait_for_timeout(250)
+    check("범위에서 하나 빼기", sel() == ["첫째", "셋째"], str(sel()))
+    pg.locator("#sel-clear").tap(); pg.wait_for_timeout(250)
+    tapb('[data-mod=ctrl]'); pg.locator("#tree .text", has_text="둘째").tap(); pg.wait_for_timeout(300)
+    check("Ctrl 켜고 누르기 = 하나 고르기", sel() == ["둘째"], str(sel()))
+    pg.locator("#sel-clear").tap(); pg.wait_for_timeout(250)
+    pg.locator("#tree .text", has_text="둘째").tap(); pg.wait_for_timeout(250)
+    check("고른 게 없으면 누르기는 평소처럼 글 고치기", pg.evaluate("document.activeElement.textContent") == "둘째" and sel() == [])
     # 배치 바꾸기 (Termux 형식) · 위로 밀면 popup 키
     requests.put(BASE + "/api/plugin-data/core/mobile_keys", json={"value": [["ESC", {"key": "-", "popup": "|"}], ["CTRL", "TAB"]]})
     pg.reload(); pg.wait_for_selector("#tree .text"); pg.wait_for_timeout(600)

@@ -32,6 +32,8 @@ class View {
   mono() { return this.cls('v-font-mono'); }
   /** 'ink' · 'mute' · 'accent' · 'link' · 'danger' · 'ok' · 'inverse' 또는 CSS 색 */
   color(c) { return this.css({ color: tone(c) }); }
+  /** 옅은 색 바탕 (단추 · 칩이면 올렸을 때 조금 진하게): 'link' · 'danger' · 'warn' · 'ok' */
+  tint(c = 'link') { return this.cls(`v-tint v-tint-${c}`); }
   /** 'fill' · 'panel' · 'accent' · 'danger' 또는 CSS 색 */
   background(c) { return this.css({ background: tone(c) }); }
   radius(r = 'md') { return this.css({ borderRadius: typeof r === 'number' ? px(r) : `var(--v-r-${r})` }); }
@@ -58,7 +60,7 @@ class View {
   /** 다시 그려도 같은 것으로 알아보는 이름 (목록 줄 등) */
   key(k) { this.k = k; return this; }
   // 이벤트
-  onTap(fn) { return this.event('click', fn); }
+  onTap(fn) { this.a['data-tap'] = ''; return this.event('click', fn); } // data-tap: 누를 수 있는 것 (매크로 보여주기가 알아봐요 — answers.js)
   onHover(fn) { return this.event('mouseenter', () => fn(true)).event('mouseleave', () => fn(false)); }
   onContextMenu(fn) { return this.event('contextmenu', (e) => { e.preventDefault(); fn(e); }); }
   event(type, fn) { this.on[type] = fn; return this; }
@@ -145,7 +147,7 @@ export const Chip = (label, action) => { const v = new View('button', 'v-chip', 
 export const Badge = (s) => new View('span', 'v-badge', [s]);
 
 // ---- 누르기 · 입력 ----
-/** 단추. .style('primary' | 'ghost' | 'plain' | 'danger' | 'pill' | 'tab') .size('sm') */
+/** 단추. .style('primary'(파랑 — 그 창에서 할 일 하나) | 'ghost' | 'plain' | 'danger' | 'pill' | 'tab') .size('sm') */
 export const Button = (label, action) => {
   const v = new View('button', 'v-btn', [label]);
   v.a.type = 'button';
@@ -218,7 +220,7 @@ export const Image = (src, alt = '') => { const v = new View('img', 'v-img'); v.
 /** 소리 (재생 막대). 다시 그려도 재생은 그대로 */
 export const Audio = (src) => { const v = new View('audio', 'v-audio'); v.a.controls = ''; if (src) v.a.src = src; return v; };
 /** 막대 (0~1) */
-export const Meter = (x) => new View('div', 'v-meter', [new View('i').css({ width: `${Math.max(0, Math.min(1, x)) * 100}%` })]);
+export const Meter = (x) => (x == null ? new View('div', 'v-meter v-busy', [new View('i')]) : new View('div', 'v-meter', [new View('i').css({ width: `${Math.max(0, Math.min(1, x)) * 100}%` })]));
 /** 상태 점 (색 · pulse: 깜빡임) — 녹음 중 같은 표시 */
 export const Dot = (color = 'danger', { pulse = false } = {}) => new View('span', pulse ? 'v-sdot v-pulse' : 'v-sdot').css({ background: tone(color) });
 /** 도는 표시 */
@@ -277,9 +279,12 @@ function create(v) {
   for (const c of v.ch) el.append(create(c));
   if (v.t === 'select' && 'value' in v.p) el.value = v.p.value; // 고르기 목록은 칸이 생긴 뒤에
   if (v.p.embed) { const n = v.p.embed.make(); el.append(n); v.p.embed.update?.(n); }
-  if ('data-autofocus' in v.a) requestAnimationFrame(() => { // 그사이 닫힌 창(멈춘 화면)이면 커서를 가져가지 않아요
-    if (el.isConnected && !el.closest('[data-v-stopped]')) { el.focus(); if ('data-autoselect' in v.a) el.select?.(); }
-  });
+  if ('data-autofocus' in v.a) { // 다음 화면에서 — 그사이 닫힌 창(멈춘 화면)이면 커서를 가져가지 않고, 그사이 친 글자는 고르지 않아요 (고르면 다음 글자에 덮여 첫 글자가 사라졌어요)
+    const first = el.value;
+    requestAnimationFrame(() => {
+      if (el.isConnected && !el.closest('[data-v-stopped]')) { el.focus(); if ('data-autoselect' in v.a && el.value === first) el.select?.(); }
+    });
+  }
   return el;
 }
 function update(el, o, v) {

@@ -1,6 +1,7 @@
 """태그 검색은 그대로만: #태 로 #태그 를 찾지 않아요. 사용: python3 tests/tags_test.py <앱 포트>"""
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 
 B = f"http://127.0.0.1:{sys.argv[1]}"
 for r in requests.get(B + "/api/children").json().get("nodes", []):

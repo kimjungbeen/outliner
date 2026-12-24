@@ -2,6 +2,7 @@
 python tests/browser_test.py [포트]"""
 import json, sys, time, urllib.request, urllib.parse
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 PORT = sys.argv[1] if len(sys.argv) > 1 else "5101"
@@ -23,7 +24,7 @@ def kids(pid):
 
 def to_cmd(page):  # 명령은 검색 창이 아니라 ⌘/ 명령 목록에 있어요 — 열려 있는 검색 창을 닫고 명령 목록을 열어요
     if page.is_visible(".dlg-ov:not(.out) .palette"): page.keyboard.press("Escape"); page.wait_for_timeout(100)
-    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-find"); page.wait_for_timeout(100)
+    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-dlg [data-f=search]"); page.wait_for_timeout(100)
 
 # 전역 검색(jump) · 하위 검색(find) · 복제 · 홈에는 기본 단축키가 없어요 — 사용자가 ⌘/에서 하듯 ⌘K · ⌘⇧K · ⌘⇧D · ⌘'을 지정해 두고 시작해요
 requests.put(BASE + "/api/plugin-data/core/cmd_keys", json={"value": {"map": {"Ctrl+K": "jump", "Ctrl+Shift+K": "find", "Ctrl+Shift+D": "duplicate", "Ctrl+'": "home"}, "off": []}})
@@ -41,7 +42,7 @@ with sync_playwright() as p:
 
     # 0. 초기 화면
     check("초기 렌더", "시작하기" in texts(page))
-    check("자식 펼쳐서 표시", "⌘↓ / ⌘↑: 한 단계씩 펼치기 / 접기" in texts(page))
+    check("자식 펼쳐서 표시", "접으면 숨는 줄이에요" in texts(page))
 
     # 1. 새 항목: 추가 → 입력 → Enter → 입력, 저장 확인
     check("노드가 있으면 '항목 추가' 버튼이 없음", page.locator("#add").is_hidden())
@@ -90,11 +91,11 @@ with sync_playwright() as p:
     # 5. 이동 (⌘. 안으로 / ⌘, 밖으로)
     page.click('#tree .text:text-is("알파")')
     page.keyboard.press("Control+."); page.wait_for_timeout(500)
-    check("⌘. 항목 안으로", page.evaluate("location.hash") == f"#{alpha}" and texts(page) == ["베타"], texts(page))
+    check("⌘. 항목 안으로", page.evaluate("location.hash.split('/')[0]") == f"#{alpha}" and texts(page) == ["베타"], texts(page))
     check("제목/경로", page.inner_text("#title") == "알파")
     page.click('#tree .text'); page.keyboard.press("Control+,"); page.wait_for_timeout(500)
-    check("⌘, 밖으로 + 그 항목에 커서", page.evaluate("location.hash") in ("", "#") and page.evaluate("document.activeElement.textContent") == "알파",
-          (page.evaluate("location.hash"), page.evaluate("document.activeElement.textContent")))
+    check("⌘, 밖으로 + 그 항목에 커서", page.evaluate("location.hash.split('/')[0]") in ("", "#") and page.evaluate("document.activeElement.textContent") == "알파",
+          (page.evaluate("location.hash.split('/')[0]"), page.evaluate("document.activeElement.textContent")))
 
     # 6. 통합 창 (Esc): 전역 검색
     page.keyboard.press("Escape"); page.wait_for_timeout(200)
@@ -108,7 +109,7 @@ with sync_playwright() as p:
     page.fill(".dlg-ov:not(.out) .palette [data-f=search]", "알파 -베타"); page.wait_for_timeout(400)
     check("제외어 (-베타)", page.locator("[data-f=hit]").count() == 1 and page.locator("[data-f=hit-text]").first.inner_text() == "알파", page.inner_text("[data-f=list]"))
     page.fill(".dlg-ov:not(.out) .palette [data-f=search]", "베타"); page.keyboard.press("Enter"); page.wait_for_timeout(700)
-    check("전역 검색 Enter → 그 항목 안으로 줌인(제목이 찾은 항목)", page.inner_text("#title") == "베타" and page.evaluate("location.hash") != "", page.inner_text("#title"))
+    check("전역 검색 Enter → 그 항목 안으로 줌인(제목이 찾은 항목)", page.inner_text("#title") == "베타" and page.evaluate("location.hash.split('/')[0]") != "", page.inner_text("#title"))
     check("창 닫힘", page.evaluate("!document.querySelector('.dlg-ov:not(.out) .palette')"))
     page.evaluate("location.hash=''"); page.wait_for_timeout(400)
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); page.keyboard.type("zzzz없는말"); page.wait_for_timeout(500)
@@ -140,7 +141,7 @@ with sync_playwright() as p:
     page.keyboard.press("Control+Shift+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); page.keyboard.type("보물qq"); page.wait_for_selector("[data-f=hit][data-kind=hit]"); page.wait_for_timeout(300)
     check("find(하위): 이 항목 아래만", page.get_attribute(".dlg-ov:not(.out) .palette [data-f=search]", "placeholder") == "이 화면에서 찾기" and page.locator(".dlg-ov:not(.out) .palette [data-f=hit][data-kind=hit]").count() == 1 and "깊은" in page.inner_text(".dlg-ov:not(.out) .palette [data-f=list]"), page.inner_text(".dlg-ov:not(.out) .palette [data-f=list]"))
     page.keyboard.press("Enter"); page.wait_for_timeout(900)
-    check("하위 검색: 이동 없이 그 항목까지 펼쳐서 보임", page.evaluate("location.hash") == f"#{x}" and "깊은보물qq" in texts(page), (page.evaluate("location.hash"), texts(page)))
+    check("하위 검색: 이동 없이 그 항목까지 펼쳐서 보임", page.evaluate("location.hash.split('/')[0]") == f"#{x}" and "깊은보물qq" in texts(page), (page.evaluate("location.hash.split('/')[0]"), texts(page)))
     check("펼침 서버 저장 + 커서", api(f"/api/view?parent={y}")["node"]["collapsed"] == 0 and page.evaluate("document.activeElement.textContent") == "깊은보물qq")
     page.evaluate("location.hash=''"); page.wait_for_timeout(400)
 
@@ -149,16 +150,17 @@ with sync_playwright() as p:
     check("⌘/ 명령 목록: 플러그인 명령들", page.locator(".cmdl-row").count() >= 25)  # 명령 = plugins/ 폴더의 파일들 · 검색 창에는 명령어 모드가 없어요
     page.keyboard.type("count"); page.wait_for_timeout(200)
     check("명령 필터", page.locator(".cmdl-row .cmdl-name").first.inner_text() == "count")
-    page.keyboard.press("Escape")
+    page.keyboard.press("Escape"); page.keyboard.press("Escape")  # 첫 Esc는 찾는 글을 지워요
+    page.wait_for_selector(".cmdl-dlg", state="detached")
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); to_cmd(page); page.keyboard.type("count"); page.wait_for_timeout(300)
     page.keyboard.press("Enter"); page.wait_for_timeout(900)
     check("플러그인 명령 실행 후 창 닫힘 + 결과 창", page.evaluate("!document.querySelector('.dlg-ov:not(.out) .palette')") and page.locator(".wfx-dialog, #toast:not([hidden])").count() > 0)
     page.evaluate("document.querySelector('#toast').hidden = true")
     if page.locator(".dlg-ov").count(): page.keyboard.press("Escape"); page.wait_for_timeout(200)
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); to_cmd(page); page.keyboard.type("export"); page.wait_for_timeout(300)
-    page.keyboard.press("Enter"); page.wait_for_selector(".wfx-dialog h3:text-is('내보내기')"); page.wait_for_timeout(150)
+    page.keyboard.press("Enter"); page.wait_for_selector(".v-prompt [data-f=hit]:has-text('Markdown')")
     with page.expect_download() as dl:
-        page.click(".wfx-dialog .wfx-btn:text-is('Markdown')")
+        page.keyboard.press("Enter")  # 맨 위 줄 = Markdown
     check("내장 명령: 내보내기(md) 다운로드", dl.value.suggested_filename.endswith(".md"), dl.value.suggested_filename)
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); to_cmd(page); page.keyboard.type("import"); page.wait_for_timeout(300)
     page.keyboard.press("Enter")  # (파일 선택창 이벤트를 기다리면 간헐적으로 멈춰서, 숨은 입력칸에 직접 넣어요)
@@ -228,7 +230,7 @@ with sync_playwright() as p:
     drag("E1", "E3", "after", release=False)
     page.keyboard.press("Escape"); page.mouse.up(); page.wait_for_timeout(400)
     check("드래그: Esc 취소", root_tail(4)[-3:] == ["E1", "E2", "E3"], root_tail(4))
-    check("드래그 후에도 클릭 줌 안 함", page.evaluate("location.hash") in ("", "#"))
+    check("드래그 후에도 클릭 줌 안 함", page.evaluate("location.hash.split('/')[0]") in ("", "#"))
     # 여러 개 선택해서 함께 드래그: E1,E2 → E3 뒤
     page.click('#tree .text:text-is("E1")'); page.keyboard.press("Shift+ArrowDown"); page.keyboard.press("Shift+ArrowDown"); page.wait_for_timeout(150)
     check("Shift+↓ 로 2개 선택", page.locator("#tree .row.selected").count() == 2)
@@ -236,7 +238,7 @@ with sync_playwright() as p:
     check("여러 개 함께 드래그", root_tail(3) == ["E3", "E1", "E2"], root_tail(4))
     # 점 클릭은 여전히 줌
     page.locator('#tree .row:has(.text:text-is("D2")) .bullet').first.click(); page.wait_for_timeout(400)
-    check("점 클릭 = 안으로 이동", page.evaluate("location.hash") not in ("", "#") and "D1" in texts(page))
+    check("점 클릭 = 안으로 이동", page.evaluate("location.hash.split('/')[0]") not in ("", "#") and "D1" in texts(page))
     page.evaluate("location.hash=''"); page.wait_for_timeout(400)
 
     # 8-b. 전체 선택 / 마우스로 여러 노드에 걸쳐 끌기
@@ -281,13 +283,13 @@ with sync_playwright() as p:
     ctx.close()
     # ⌘/ 명령 목록 (앱 기본) — 예전 맨 아래 표 · keys 창 대신
     check("화면 맨 아래 단축키 표는 없어요", page.locator("#keys").count() == 0)
-    page.locator("#tree .text").first.click(); page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-list")
-    kt = page.inner_text(".cmdl-list")
+    page.locator("#tree .text").first.click(); page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-dlg [data-f=list]")
+    kt = page.inner_text(".cmdl-dlg [data-f=list]")
     check("명령 목록: 모든 명령과 지금 단축키 + 앱 자체 키", "Ctrl+." in kt and "export" in kt and "Alt+X" in kt and "Ctrl+/" in kt, kt[:300])
-    page.fill(".cmdl-find", "내보내기"); page.wait_for_timeout(100)
-    check("찾기로 거르기 (하는 일로도)", page.locator(".cmdl-row").count() == 1 and page.inner_text(".cmdl-row .cmdl-name") == "export", page.inner_text(".cmdl-list"))
-    page.click(".cmdl-row"); page.wait_for_selector(".wfx-dialog h3:text-is('내보내기')")
-    check("명령 줄을 누르면 그 명령 실행", page.locator(".wfx-dialog h3:text-is('내보내기')").count() == 1)
+    page.fill(".cmdl-dlg [data-f=search]", "내보내기"); page.wait_for_timeout(100)
+    check("찾기로 거르기 (하는 일로도)", page.locator(".cmdl-row").count() == 1 and page.inner_text(".cmdl-row .cmdl-name") == "export", page.inner_text(".cmdl-dlg [data-f=list]"))
+    page.click(".cmdl-row"); page.wait_for_selector(".v-prompt [data-f=hit]:has-text('Markdown')")
+    check("명령 줄을 누르면 그 명령 실행", page.locator(".v-prompt [data-f=hit]").count() == 7, page.locator(".v-prompt [data-f=hit]").count())
     page.keyboard.press("Escape"); page.wait_for_timeout(300)
 
     # 캐럿(▾) 클릭으로 접기/펼치기 + 빈 화면에서만 '항목 추가'
@@ -358,20 +360,17 @@ with sync_playwright() as p:
     check("다중 선택 상태에서도 확인 뒤 지워짐", not [1 for _, c in kids(None) if c.startswith("다삭")] and not dialogs, str(dialogs))
     page.goto(BASE); page.wait_for_selector("#tree .text")
 
-    # tree의 '찾아 펼치기' (예전 fold · regex 펼치기 · fi): 찾은 노드 강조 + Esc로 해제
+    # find의 '모두 펼쳐 보기' (⌥Enter, 예전 tree의 찾아 펼치기): 찾은 노드 강조 + Esc로 해제
     HP = api("/api/nodes", "POST", {"parent_id": None, "position": 9999, "content": "강조부모"})["id"]
     api("/api/nodes", "POST", {"parent_id": HP, "position": 0, "content": "강조_대상1"})
     api("/api/nodes", "POST", {"parent_id": HP, "position": 1, "content": "다른것"})
     api("/api/nodes", "POST", {"parent_id": HP, "position": 2, "content": "강조_대상2"})
     page.reload(); page.wait_for_selector("#tree .text")
-    page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150); to_cmd(page); page.keyboard.type("tree"); page.wait_for_timeout(300)
-    page.keyboard.press("Enter"); page.wait_for_selector(".wfx-dialog .wfx-tabs")
-    page.click(".wfx-dialog .wfx-tabs button[data-v=find]"); page.wait_for_selector(".wfx-dialog [data-f=re]:visible")
-    check("tree 찾아 펼치기 탭: 처음엔 '펼치고 강조'", page.inner_text(".wfx-dialog [data-f=act] .on") == "펼치고 강조", page.inner_text(".wfx-dialog [data-f=act]"))
-    page.fill(".wfx-dialog [data-f=re]", "강조_대상"); page.wait_for_timeout(200)
-    page.click(".wfx-dialog [data-f=go]"); page.wait_for_timeout(1000)
+    page.keyboard.press("Control+Shift+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.wait_for_timeout(150)
+    page.keyboard.type("강조_대상"); page.wait_for_function("document.querySelectorAll('.palette [data-f=hit][data-kind=hit]').length === 2")
+    page.keyboard.press("Alt+Enter"); page.wait_for_timeout(1000)
     found = page.eval_on_selector_all("#tree .row.found .text", "els => els.map(e => e.textContent)")
-    check("tree 찾아 펼치기: 찾은 노드만 강조", found == ["강조_대상1", "강조_대상2"], str(found))
+    check("find 모두 펼쳐 보기: 찾은 노드만 강조", found == ["강조_대상1", "강조_대상2"], str(found))
     top = page.evaluate("document.querySelector('#tree .row.found').getBoundingClientRect().top")
     check("찾은 노드가 화면 안으로 스크롤됨", 0 <= top <= 800, str(top))
     check("강조 막대에 1 / 2 표시", page.inner_text("#hlcount").strip() == "1 / 2", page.inner_text("#hlcount"))
@@ -399,13 +398,13 @@ with sync_playwright() as p:
     check("태그(#·@)만 태그 색", "#태그1" in hl["tag"] and "@사람" in hl["tag"] and not any("example" in x for x in hl["tag"]), str(hl))
     check("이메일 안의 @는 태그가 아님", not any(x.startswith("@b") for x in hl["tag"]), str(hl))
     check("링크 색(끝의 마침표 제외)", "https://example.com/x#y" in hl["link"] and "www.test.kr" in hl["link"], str(hl))
-    page.locator("#tree .text", has_text="색 #태그1").click(); page.keyboard.press("End"); page.keyboard.type(" #새태그"); page.wait_for_timeout(300)
+    page.locator("#tree .text", has_text="색 #태그1").click(position={"x": 4, "y": 10}); page.keyboard.press("End"); page.keyboard.type(" #새태그"); page.wait_for_timeout(300)
     check("입력하면 새 태그도 바로 색이 입혀짐", "#새태그" in page.evaluate("[...CSS.highlights.get('tag')].map(r => r.toString())"))
 
     # 태그 클릭 = 플러그인 트리거: '태그'로 켠 명령(기본 find)이 누른 태그를 받아요
     page.goto(BASE); page.wait_for_selector("#tree .text"); page.wait_for_timeout(300)
     page.locator("#tree .text", has_text="#태그1").first.scroll_into_view_if_needed(); page.wait_for_timeout(200)
-    pos = page.evaluate("""() => { for (const el of document.querySelectorAll('#tree .text')) { const t = el.firstChild; if (t && t.nodeValue.includes('#태그1')) {
+    pos = page.evaluate("""() => { for (const el of document.querySelectorAll('#tree .text')) { const t = el.firstChild; if (t?.nodeValue?.includes('#태그1')) {
         const i = t.nodeValue.indexOf('#태그1'); const r = new Range(); r.setStart(t, i); r.setEnd(t, i + 4); const q = r.getBoundingClientRect(); return {x: q.left + q.width / 2, y: q.top + q.height / 2}; } } return null; }""")
     page.mouse.click(pos["x"], pos["y"]); page.wait_for_timeout(700)
     check("태그 클릭 → 태그 트리거 명령(find)이 그 태그로 열림", page.locator(".dlg-ov:not(.out) .palette").count() == 1 and page.input_value(".dlg-ov:not(.out) .palette [data-f=search]") == "#태그1" and page.get_attribute(".dlg-ov:not(.out) .palette [data-f=search]", "placeholder") == "이 화면에서 찾기", page.locator(".dlg-ov:not(.out) .palette").count())
@@ -496,11 +495,11 @@ with sync_playwright() as p:
     page.locator("#tree .text", has_text="형제0").first.click(); page.keyboard.press("End")
     focused = lambda: page.evaluate("document.activeElement.textContent")
     page.keyboard.press("Control+."); page.wait_for_timeout(500)
-    check("⌘.: 그 항목으로 줌인", page.evaluate("location.hash") == f"#{ids3[0]}", page.evaluate("location.hash"))
+    check("⌘.: 그 항목으로 줌인", page.evaluate("location.hash.split('/')[0]") == f"#{ids3[0]}", page.evaluate("location.hash.split('/')[0]"))
     page.goto(BASE); page.wait_for_selector("#tree .text")
     page.keyboard.press("Control+Shift+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.keyboard.type("형제1의자식"); page.wait_for_timeout(700)  # find(하위)에서 ⌘+클릭 = 그 항목 안으로
     page.locator("[data-f=hit][data-kind=hit]").first.click(modifiers=["Control"]); page.wait_for_timeout(700)
-    check("find Ctrl+클릭: 찾은 항목 안으로 줌인", page.evaluate("location.hash") != "" and page.locator("#title").inner_text() == "형제1의자식", page.evaluate("[location.hash, document.querySelector('#title').textContent]"))
+    check("find Ctrl+클릭: 찾은 항목 안으로 줌인", page.evaluate("location.hash.split('/')[0]") != "" and page.locator("#title").inner_text() == "형제1의자식", page.evaluate("[location.hash, document.querySelector('#title').textContent]"))
     page.evaluate("location.hash = ''"); page.reload(); page.wait_for_selector("#tree .text")
 
     # 전역 단축키: 복제(⌘⇧D, 지정) · 검색(⌘K, 지정) · 내보내기(⌃X) · 형제 줌(⌘⇧,↓) · 홈(⌘', 지정)
@@ -515,18 +514,18 @@ with sync_playwright() as p:
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); check("Ctrl+K → 점프(검색) 창", page.locator(".dlg-ov:not(.out) .palette").count() == 1); page.keyboard.press("Escape")
     page.wait_for_timeout(200); page.locator("#tree .text", has_text="단축2").first.click()
     page.keyboard.press("Alt+x"); page.wait_for_selector("text=Markdown"); page.wait_for_timeout(300)
-    check("⌥X → 내보내기 창 (Markdown · 텍스트 · JSON · PDF · DB만)", all(page.locator("button", has_text=t).count() >= 1 for t in ("Markdown", "텍스트", "JSON", "PDF…", "DB만")))
+    check("⌥X → 내보내기 창 (Markdown · 텍스트 · JSON · PDF · DB만)", all(page.locator(".v-prompt [data-f=hit]", has_text=t).count() == 1 for t in ("Markdown", "텍스트", "JSON", "PDF", "DB만")))
     page.keyboard.press("Escape"); page.wait_for_timeout(200)
     page.goto(f"{BASE}/#{s1}"); page.reload(); page.wait_for_function("document.querySelector('#title').textContent")
     page.keyboard.press("Control+Shift+."); page.wait_for_timeout(800)
-    check("⌘⇧. → 다음 형제(단축1 복제본 또는 단축2) 안으로", page.evaluate("location.hash") != f"#{s1}" and page.evaluate("location.hash") != "", page.evaluate("location.hash"))
+    check("⌘⇧. → 다음 형제(단축1 복제본 또는 단축2) 안으로", page.evaluate("location.hash.split('/')[0]") != f"#{s1}" and page.evaluate("location.hash.split('/')[0]") != "", page.evaluate("location.hash.split('/')[0]"))
     page.keyboard.press("Control+Shift+,"); page.wait_for_timeout(800)
-    check("⌘⇧, → 이전 형제 안으로(되돌아옴)", page.evaluate("location.hash") == f"#{s1}", page.evaluate("location.hash"))
+    check("⌘⇧, → 이전 형제 안으로(되돌아옴)", page.evaluate("location.hash.split('/')[0]") == f"#{s1}", page.evaluate("location.hash.split('/')[0]"))
     page.keyboard.press("Control+'"); page.wait_for_timeout(600)
-    check("⌘' → 홈", page.evaluate("location.hash") in ("", "#"), page.evaluate("location.hash"))
+    check("⌘' → 홈", page.evaluate("location.hash.split('/')[0]") in ("", "#"), page.evaluate("location.hash.split('/')[0]"))
     page.evaluate("location.hash=''"); page.reload(); page.wait_for_selector("#tree .text")
 
-    # 즐겨찾기 = 입력 기록의 ★ 고정: 검색 창을 빈 칸으로 열면 검색 기록(★ 고정 → 최근), 숫자 키로 다시 찾기
+    # 즐겨찾기 = 입력 기록의 ★ 고정: 검색 창을 빈 칸으로 열면 검색 기록(★ 고정 → 최근), Enter로 다시 찾기
     check("항목 즐겨찾기 명령은 없어요", page.evaluate("import('/commands.js').then((P) => !P.paletteCommands.has('favorite'))"))
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.keyboard.type("단축2"); page.wait_for_timeout(500); page.keyboard.press("Enter"); page.wait_for_timeout(800)
     page.keyboard.press("Control+k"); page.wait_for_selector("[data-f=hit]:not([data-kind=hit])")
@@ -534,23 +533,22 @@ with sync_playwright() as p:
     check("빈 검색 창 → 검색 기록 (방금 찾은 '단축2')", hist[:1] == ["단축2"], str(hist))
     page.locator("[data-f=hit]:not([data-kind=hit]) [data-f=star]").first.click(); page.wait_for_timeout(500)
     check("☆ → 고정 (★)", page.locator("[data-f=hit]:not([data-kind=hit]) [data-f=star][data-on]").count() == 1)
-    page.keyboard.press("1"); page.wait_for_timeout(600)
-    check("숫자 1 → 그 검색어로 다시 찾기", page.input_value(".dlg-ov:not(.out) .palette [data-f=search]") == "단축2" and page.locator("[data-f=hit][data-kind=hit]").count() >= 1, page.input_value(".dlg-ov:not(.out) .palette [data-f=search]"))
+    page.keyboard.press("Enter"); page.wait_for_timeout(600)
+    check("Enter → 그 검색어로 다시 찾기", page.input_value(".dlg-ov:not(.out) .palette [data-f=search]") == "단축2" and page.locator("[data-f=hit][data-kind=hit]").count() >= 1, page.input_value(".dlg-ov:not(.out) .palette [data-f=search]"))
     page.keyboard.press("Escape")
     page.evaluate("location.hash=''"); page.reload(); page.wait_for_selector("#tree .text")
 
-    # review: 전역 · 하위 · 현재 노드 중 고르기 → 전역이면 밀린 카드를 차례로
+    # review: 하위 · 현재 노드 중 고르기 → 하위면 밀린 카드를 차례로
     DV = api("/api/nodes", "POST", {"parent_id": None, "position": 0, "content": "복습대상질문"})["id"]
     FS = api("/api/nodes", "POST", {"parent_id": DV, "position": 0, "content": ".fsrs"})["id"]
     api("/api/nodes", "POST", {"parent_id": FS, "position": 0, "content": "due: 2020-01-01"})
-    page.goto(BASE); page.reload(); page.wait_for_selector("#tree .text")
+    page.goto(f"{BASE}/#{DV}"); page.reload(); page.wait_for_selector("#title"); page.wait_for_function("import('/commands.js').then((P) => P.paletteCommands.has('review'))"); page.wait_for_timeout(200); page.evaluate("document.activeElement?.blur()")  # 명령(플러그인)을 다 읽은 뒤에
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); to_cmd(page); page.keyboard.type("review"); page.wait_for_timeout(300); page.keyboard.press("Enter")
-    page.wait_for_selector(".wfx-dialog .wfx-btn:has-text('전역 복습')"); page.locator(".wfx-dialog .wfx-btn", has_text="전역 복습").click()
+    page.wait_for_selector(".wfx-dialog .wfx-btn:has-text('밀린 카드')"); page.locator(".wfx-dialog .wfx-btn", has_text="밀린 카드").click()
     page.wait_for_selector("[data-f=q]"); page.wait_for_timeout(300)
-    check("홈에서 review → 전역 복습 → 밀린 카드 · 안내", "밀린 카드" in page.inner_text("[data-f=guide]"), page.inner_text("[data-f=guide]"))
     check("review: 그 카드 (질문 + 답 보기)", page.locator(".wfx-dialog", has_text="복습대상질문").count() == 1 and page.locator(".wfx-dialog button", has_text="답 보기").count() == 1, page.evaluate("document.body.innerText.slice(-200)"))
-    page.locator(".wfx-dialog button", has_text="답 보기").click(); page.wait_for_timeout(300)  # 답을 본 뒤 등급 (Again · Hard · Good · Easy)
-    page.locator(".wfx-dialog button", has_text="Good").first.click(); page.wait_for_timeout(1000)
+    page.locator(".wfx-dialog button", has_text="답 보기").click(); page.wait_for_timeout(300)  # 답을 본 뒤 등급 (다시 · 어려움 · 좋음 · 쉬움)
+    page.locator(".wfx-dialog button", has_text="좋음").first.click(); page.wait_for_timeout(1000)
     check("등급 선택 후 다음 복습일이 기록됨", api(f"/api/children?parent_id={FS}") is not None and "due: 2020-01-01" not in str(api(f"/api/children?parent_id={FS}")))
     page.evaluate("location.hash=''"); page.reload(); page.wait_for_selector("#tree .text")
 
@@ -624,16 +622,16 @@ with sync_playwright() as p:
         document.querySelector('#tree .row .text').dispatchEvent(new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true})); }""", b64)
     page.wait_for_timeout(1500)
     check("파일 끌어놓기 → 첨부", page.locator(".attach img").count() == 2, page.locator(".attach img").count())
-    page.set_input_files("#importfile", [fexe]); page.wait_for_timeout(800)
-    check("허용 안 되는 형식(.exe)은 거절 안내", page.locator("#toast").inner_text().find("넣을 수 없") >= 0, page.locator("#toast").inner_text())
-    bad = requests.post(BASE + "/api/upload", files={"file": ("a.exe", b"MZ")}) if 'requests' in globals() else None
-    if bad is not None: check("서버도 .exe 업로드 거절(400)", bad.status_code == 400)
+    page.set_input_files("#importfile", [fexe]); page.wait_for_timeout(1200)
+    check("보기가 없는 형식(.exe)도 파일 카드로 첨부", page.locator(".attach .att-file").count() >= 1, page.locator("#toast").inner_text())
+    other = requests.post(BASE + "/api/upload", files={"file": ("a.exe", b"MZ")}).json() if 'requests' in globals() else None
+    if other is not None: check("서버: .exe는 .bin으로 저장 · 이름은 그대로", other.get("kind") == "file" and other["url"].endswith(".bin") and other["markdown"].startswith("![a.exe]("), other)
     check("잘못된 /files 경로는 404", requests.get(BASE + "/files/../server.py").status_code == 404 and requests.get(BASE + "/files/nothing.png").status_code == 404)
 
     # ---- PDF 내보내기 ----
     page.evaluate("() => { globalThis.__outlinerPrint = (w) => { globalThis.__printed = w.document.documentElement.outerHTML; }; }")
     page.evaluate("document.activeElement.blur()"); page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); to_cmd(page); page.keyboard.type("export"); page.wait_for_timeout(300); page.keyboard.press("Enter")
-    page.click(".wfx-dialog .wfx-btn:text-is('PDF…')"); page.wait_for_selector("[data-f=pdf]")  # 내보내기 창에서 PDF…
+    page.locator(".v-prompt [data-f=hit]", has_text="PDF").click(); page.wait_for_selector("[data-f=pdf]")
     check("PDF 설정 창: 항목 16개 (자주 쓰는 6개 + 세부 설정 10개)", page.locator("[data-f=form] [name], [data-f=form] [data-key]").count() == 16, page.locator("[data-f=form] [name], [data-f=form] [data-key]").count())
     check("세부 설정은 처음에 접혀 있음", not page.is_visible("[data-f=more] [name=margin]"))
     check("미리 보기가 그려짐 (쪽 수 표시)", page.wait_for_function("/\\d+쪽/.test(document.querySelector('[data-f=pinfo]')?.textContent || '')", timeout=8000) is not None)
@@ -669,8 +667,8 @@ with sync_playwright() as p:
     check("첨부 관리 창에 파일 행과 '안 쓰는 파일' 표시", page.locator("[data-f=file-row]").count() >= 2 and page.locator("[data-f=file-row][data-unused]").count() >= 1, page.locator("[data-f=file-row]").count())
     used = page.locator("[data-f=file-row]:not([data-unused])")
     used.first.locator("input").check(); page.wait_for_timeout(150)
-    check("파일을 선택하면 '항목으로 넣기' 단추", page.locator(".wfx-dialog button", has_text="항목으로 넣기").count() == 1)
-    page.locator(".wfx-dialog button", has_text="항목으로 넣기").click(); page.wait_for_timeout(1500)
+    check("파일을 선택하면 '항목으로 넣기' 단추", page.locator(".wfx-dialog [data-f=add]").count() == 1)
+    page.locator(".wfx-dialog [data-f=add]").click(); page.wait_for_timeout(1500)
     check("선택한 첨부가 커서 항목 아래에 새 노드로 추가되고 미리보기 표시", page.locator("#tree .text", has_text="](/files/").count() == 1 and page.locator(".attach").count() == 1, page.locator("#tree .text").count())
     check("추가된 노드가 기준 항목 바로 아래(순서)", page.evaluate("[...document.querySelectorAll('#tree .text')].map(e => e.textContent.slice(0, 5))")[:2] == ["기준항목", page.evaluate("document.querySelectorAll('#tree .text')[1].textContent.slice(0, 5)")] and "](/files/" in page.evaluate("document.querySelectorAll('#tree .text')[1].textContent"))
     page.evaluate("location.hash=''"); page.reload(); page.wait_for_selector("#tree .text")
@@ -747,7 +745,7 @@ with sync_playwright() as p:
     page.goto(BASE); page.reload(); page.wait_for_selector("#tree .text")
     page.keyboard.press("Control+k"); page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.keyboard.type("Quote Hello"); page.wait_for_timeout(600)
     page.keyboard.press("Enter"); page.wait_for_timeout(900)
-    check("전역 검색 → 찾은 항목 안으로 줌인(제목 = 찾은 항목, 첫 자식에 커서)", page.evaluate("location.hash") == f"#{TH}" and "Quote Hello" in page.inner_text("#title") and page.evaluate("document.activeElement.textContent") == "첫자식", page.evaluate("[location.hash, document.activeElement.textContent]"))
+    check("전역 검색 → 찾은 항목 안으로 줌인(제목 = 찾은 항목, 첫 자식에 커서)", page.evaluate("location.hash.split('/')[0]") == f"#{TH}" and "Quote Hello" in page.inner_text("#title") and page.evaluate("document.activeElement.textContent") == "첫자식", page.evaluate("[location.hash, document.activeElement.textContent]"))
     tagged = page.evaluate("() => [...(CSS.highlights.get('tag') || [])].some((r) => document.querySelector('#title').contains(r.startContainer))")
     check("줌인한 제목의 #태그도 색 하이라이트", tagged)
     page.click("#title"); page.keyboard.press("End"); page.keyboard.type(" #새태그"); page.wait_for_timeout(500)
@@ -770,6 +768,7 @@ with sync_playwright() as p:
     check("jump: 모드 표시 · 정규식 설명 말풍선 없이 간단하게", badge() == "찾기" and page.locator("[data-f=no-such-thing]").count() == 0)
     page.keyboard.type("검색"); page.keyboard.press("Tab"); page.wait_for_timeout(300)
     check("Tab은 포커스를 입력칸에 그대로", page.evaluate("document.activeElement.dataset.f") == "search" and page.input_value(".dlg-ov:not(.out) .palette [data-f=search]") == "검색")
+    page.keyboard.press("Shift+Tab"); page.wait_for_timeout(200)  # Tab은 범위를 바꿔요 — 항목 범위로 되돌려요
     page.keyboard.press("Control+k"); page.wait_for_timeout(200)
     check("열린 채 ⌘K(jump) → 그대로 (글자 유지)", badge() == "찾기" and page.input_value(".dlg-ov:not(.out) .palette [data-f=search]") == "검색")
     page.keyboard.press("Escape"); page.wait_for_timeout(300)

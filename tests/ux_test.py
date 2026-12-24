@@ -2,6 +2,7 @@
 사용: python3 tests/ux_test.py <앱 포트>"""
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 BASE = f"http://127.0.0.1:{sys.argv[1]}"

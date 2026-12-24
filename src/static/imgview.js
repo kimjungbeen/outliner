@@ -1,45 +1,66 @@
 // 이미지 보기: 크게 보기 · 확대 · 북마크 · 마크업(다시 고치기)
 
-import { CLIENT_ID, http, mk, state, toast } from './base.js';
+import { swapFile, uploadFile } from './attachfile.js';
+import { mk, state, toast } from './base.js';
 import { busy as loadingBar } from './progress.js';
-import { flushAll, updateNode } from './app.js';
-import { askText, confirmDelete } from './dialog.js';
-import { copyMarkLink, downloadAttachment, markHref, markList } from './marks.js';
-import { addMark, copyMarks, imgInk, imgMarks, nearPolyline, PDF_ICON, pdfIconBtn, PEN, penPick, penStyle, rgbCss, saveImgInk, simplifyPts, svgPathD } from './markup.js';
+import { flushAll } from './data.js';
+import { askText } from './dialog.js';
+import { saveFile } from './kit/dom.js';
+import { dragBox, dragPointer, dragStroke } from './kit/drag.js';
+import { clamp, nearPolyline, simplifyPts, svgPathD } from './kit/geom.js';
+import { downloadAttachment, markHref, markList, newMark } from './marks.js';
+import { saveButtons } from './viewcard.js';
+import { viewFrame } from './viewframe.js';
+import { makeMeasure } from './imgmeasure.js';
+import { askLayers, hasItems, layerPanel, newLayer, readLayers } from './imglayers.js';
+import { copyMarks, editableMark, markSide, imgInk, updateMark, imgMarks, PEN, penOptions, penPick, penStyle, rgbCss, saveImgInk } from './markup.js';
+import { txt } from './text.js';
+import { isRaw, refreshRaw, viewable } from './heic.js';
+import { ICONS, iconBtn } from './icons.js';
 
 // ---- 이미지 보기: 새 탭 대신 이 화면 안에서 크게 (PDF 화면 가득과 같은 모양) ----
 // 앞뒤 이미지(화면에 있는 이미지들 순서대로) · 휠 · 두 손가락 · 더블클릭으로 확대 · 끌어서 이동,
 // '링크 복사'는 지금 보고 있는 영역까지 담아요 → 그 링크를 열면 같은 이미지 · 같은 영역으로 열려요.
 // 북마크: 이미지의 사각형 영역 → 링크 (…/?img=파일&r=영역#보던 화면). DB(plugin_data 'core' img_marks)에 이미지마다 — PDF 북마크와 같아요.
-// 마크업(연필): 펜 · 형광펜 · 지우개 · 글자 — PDF 편집과 같은 도구 · 색 · 굵기. 저장하면 그린 것을 입힌 새 이미지로 이 항목의 첨부를 바꿔요.
+// 마크업(연필): 펜 · 형광펜 · 지우개 · 글자 · 기준선 · 재기 — 그린 것은 레이어(imglayers.js)마다. 저장하면 보이는 레이어를 입힌 새 이미지로 이 항목의 첨부를 바꾸고,
+//   원본 + 레이어 전부는 img_ink에 기억해요 (다시 고치기). 내보내기는 고른 레이어만 입힌 그림을 내려받아요. 기준선 · 재기는 imgmeasure.js가 맡아요.
 const imgViewer = (() => {
   let ov = null, stage = null, img = null, name = null, count = null, zoomTxt = null, prevB = null, nextB = null;
   let list = [], at = 0, s = 1, tx = 0, ty = 0, fitS = 1, pending = null, lastW = 0, lastH = 0;
-  let ink = null, bar = null, editB = null, penOpts = null, bUndo = null, bSave = null, info = null, tools = [];
-  let edit = false, tool = null, marks = [], undo = [], busy = false, abortDraw = null;
-  let editBase = null, loaded = '[]'; // 다시 고치는 중이면 원본 주소 · 처음 불러온 그린 것 (바뀌었는지 보려고)
-  const changed = () => JSON.stringify(marks) !== loaded;
+  let ink = null, bar = null, editB = null, penOpts = null, bUndo = null, ends = null, bExport = null, tools = [], layerUi = null, layB = null;
+  let edit = false, tool = null, layers = [], cur = 0, undo = [], busy = false, abortDraw = null;
+  const L = () => layers[cur] || null; // 지금 레이어 (새로 그리는 것이 들어가요)
+  let editBase = null, loaded = '[]'; // 다시 고치는 중이면 원본 주소 · 처음 불러온 레이어 (바뀌었는지 보려고)
+  const changed = () => JSON.stringify(layers) !== loaded;
   let markB = null, markPanel = null, markAddB = null, marksUi = null, boxes = null, marking = false, flashR = null;
   const SVG = 'http://www.w3.org/2000/svg';
+  // ---- 자리(팝업 · 분할 · 화면 가득)는 viewframe.js가 맡아요 — 항목 안 자리는 없어요 (처음엔 화면 가득, 닫으면 숨고 다음에 그 자리로) ----
+  let frame = null;
+  let meas = null; // 기준선 · 재기 도구 (imgmeasure.js)
+  let rawB = null; // 카메라 RAW 사진이면 보정 화면 (raw.js)
+  const refitSoon = () => requestAnimationFrame(() => { if (!ov.hidden && img.complete) place(view(lastW, lastH)); });
   const W = () => stage.clientWidth, H = () => stage.clientHeight;
   const nat = () => [img.naturalWidth || 1, img.naturalHeight || 1];
   function build() {
-    ov = mk('div', 'att-pdf full imgview'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', '이미지 보기'); ov.tabIndex = -1;
+    ov = mk('div', 'att-pdf full imgview'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', txt('app.imgview.title')); ov.tabIndex = -1;
     const head = mk('div', 'att-pdfhead');
     name = mk('span', 'att-name');
     count = mk('span', 'att-pdfpage');
-    zoomTxt = mk('button', 'att-btn imgview-zoom'); zoomTxt.type = 'button'; zoomTxt.title = '화면에 맞추기'; zoomTxt.onclick = () => { fit(); apply(); };
-    const btn = (icon, label, fn) => { const b = pdfIconBtn(icon, label); b.onclick = fn; return b; };
-    prevB = btn('prev', '이전 이미지 (←)', () => go(at - 1));
-    nextB = btn('next', '다음 이미지 (→)', () => go(at + 1));
-    const zout = btn('zout', '축소 (-)', () => zoomBy(1 / 1.4)), zin = btn('zin', '확대 (+)', () => zoomBy(1.4));
-    const downB = btn('download', '이미지 내려받기', download), openB = btn('open', '원본을 새 탭에서', () => window.open(list[at].url, '_blank', 'noopener'));
-    head.append(name, count, prevB, nextB, zout, zoomTxt, zin, btn('fit', '화면에 맞추기 (0)', () => { fit(); apply(); }),
-      markB = btn('mark', '북마크 (영역을 지정해 링크로)', toggleMarks), downB, openB, btn('close', '닫기 (Esc)', close));
+    zoomTxt = mk('button', 'att-btn imgview-zoom'); zoomTxt.type = 'button'; zoomTxt.title = txt('app.imgview.fit'); zoomTxt.onclick = () => { fit(); apply(); };
+    const btn = (icon, label, fn) => { const b = iconBtn(icon, label); b.onclick = fn; return b; };
+    prevB = btn('prev', txt('app.imgview.prev'), () => go(at - 1));
+    nextB = btn('next', txt('app.imgview.next'), () => go(at + 1));
+    const zout = btn('zout', txt('app.imgview.zoom_out'), () => zoomBy(1 / 1.4)), zin = btn('zin', txt('app.imgview.zoom_in'), () => zoomBy(1.4));
+    const downB = btn('download', txt('app.imgview.download'), download), openB = btn('open', txt('app.imgview.open_original'), () => window.open(list[at].url, '_blank', 'noopener'));
+    head.append(name, count, prevB, nextB, zout, zoomTxt, zin, btn('fit', txt('app.imgview.fit_key'), () => { fit(); apply(); }),
+      markB = btn('mark', txt('app.imgview.bookmark'), toggleMarks), downB, openB, btn('close', txt('app.imgview.close'), close));
     for (const b of [name, count, prevB, nextB, zout, zin, markB, downB, openB]) b.classList.add('edit-hide'); // 좁은 화면 마크업 중에는 숨겨 그림 칸을 넓게
-    editB = btn('edit', '마크업 (펜 · 형광펜 · 지우개 · 글자)', () => setEdit(!edit)); editB.classList.add('att-fit');
+    editB = btn('edit', txt('app.imgview.markup'), () => setEdit(!edit)); editB.classList.add('att-fit');
     markB.classList.add('att-fit');
-    head.insertBefore(editB, markB);
+    frame = viewFrame(ov, { kind: 'img', inline: false, refit: refitSoon, close: () => close() }); // 임베드 = 닫고 항목 안의 그림으로
+    openB.after(frame.buttons.inline, frame.buttons.pop, frame.buttons.split, frame.buttons.full);
+    rawB = btn('settings', txt('app.imgview.raw_edit'), openRawEdit); rawB.classList.add('att-fit'); rawB.hidden = true;
+    markB.after(editB, rawB); // 단추 차례는 모든 보기에서 같게: 찾기 · 북마크 · 마크업 · 편집 · 내려받기 · 화면 가득 · 닫기
     // 북마크 칸: '영역 지정' + 목록 (누르면 그 영역으로 · 이름 고치기 · 링크 복사 · 지우기)
     markPanel = mk('div', 'att-pdfmarks'); markPanel.hidden = true;
     markAddB = mk('button', 'att-btn att-markadd'); markAddB.type = 'button'; markAddB.onclick = () => setMarking(!marking);
@@ -52,14 +73,16 @@ const imgViewer = (() => {
     document.addEventListener('imgmarks', () => { if (!ov.hidden) paintMarks(); });
     // 마크업 막대: 도구 · 색 · 굵기 · 되돌리기 · 취소 · 저장
     bar = mk('div', 'att-pdfbar imgview-bar'); bar.hidden = true;
-    tools = [['pen', '펜 — 끌어서 그려요 (Shift · 끝에서 잠깐 멈추면 직선)'], ['hl', '형광펜 — 끌어서 칠해요 (Shift · 끝에서 잠깐 멈추면 직선)'], ['erase', '지우개 — 문지르면 펜 · 형광펜 자국을 지워요'], ['text', '글자 — 누른 자리에 글을 넣어요 (넣은 글은 끌어서 옮기고, 누르면 고치거나 지워요)']]
-      .map(([v, label]) => { const b = btn(v, label, () => { tool = tool === v ? null : v; showEdit(); }); b.classList.add('att-fit'); b.dataset.tool = v; return b; });
+    tools = [['pen', 'pen', txt('app.imgview.pen')], ['hl', 'hl', txt('app.imgview.marker')], ['erase', 'erase', txt('app.imgview.eraser')], ['text', 'text', txt('app.imgview.text_tool')],
+      ['ref', 'refLine', txt('app.imgview.ref_tool')], ['measure', 'ruler', txt('app.imgview.measure_tool')]]
+      .map(([v, icon, label]) => { const b = btn(icon, label, () => setTool(tool === v ? null : v)); b.classList.add('att-fit'); b.dataset.tool = v; return b; });
+    layB = btn('layers', txt('app.imgview.layers'), () => { layerUi.el.hidden = !layerUi.el.hidden; layB.setAttribute('aria-pressed', String(!layerUi.el.hidden)); });
+    layB.classList.add('att-fit'); layB.setAttribute('aria-pressed', 'true');
     penOpts = mk('span', 'att-pdfopts'); penOpts.hidden = true;
-    bUndo = btn('undo', '되돌리기 (⌘Z)', doUndo);
-    info = mk('span', 'att-pdfinfo');
-    const bCancel = mk('button', 'att-btn'); bCancel.type = 'button'; bCancel.textContent = '취소'; bCancel.onclick = () => setEdit(false);
-    bSave = mk('button', 'att-btn primary'); bSave.type = 'button'; bSave.textContent = '저장'; bSave.onclick = save;
-    const acts = mk('span', 'att-pdfacts'); acts.append(bUndo, info, bCancel, bSave);
+    bUndo = btn('undo', txt('app.imgview.undo'), doUndo);
+    ends = saveButtons(); ends.cancelB.onclick = () => setEdit(false); ends.saveB.onclick = save;
+    bExport = btn('export', txt('app.imgview.export'), exportLayers);
+    const acts = mk('span', 'att-pdfacts'); acts.append(bUndo, ends.info, layB, bExport, ends.cancelB, ends.saveB);
     bar.append(...tools, penOpts, acts);
     stage = mk('div', 'att-pdfview imgview-stage');
     img = mk('img', 'imgview-img'); img.alt = ''; img.draggable = false;
@@ -71,8 +94,17 @@ const imgViewer = (() => {
     img.addEventListener('load', endLoad); img.addEventListener('error', endLoad);
     ink = document.createElementNS(SVG, 'svg'); ink.setAttribute('class', 'imgview-ink');
     boxes = mk('div', 'imgview-boxes');
-    stage.append(img, ink, boxes);
-    ov.append(head, markPanel, bar, stage);
+    const refocus = () => ov.focus({ preventScroll: true });
+    meas = makeMeasure({ stage, imgPt, scale: () => s, unit, layer: () => (edit ? L() : null), remember: snap, repaint: paintInk, done: () => { paintInk(); showEdit(); }, toTool: setTool, refocus });
+    layerUi = layerPanel({
+      get: () => ({ layers, cur }), refocus,
+      pick: (i, inChange) => { cur = i; meas.reset(); if (!inChange) { paintInk(); showEdit(); } },
+      change: (fn) => { snap(); fn(); meas.reset(); paintInk(); showEdit(); },
+    });
+    stage.append(img, ink, meas.svg, boxes);
+    const side = markSide(markPanel, stage); side.insertBefore(layerUi.el, stage);
+    ov.append(head, bar, side);
+    new ResizeObserver(refitSoon).observe(stage); // 팝업 너비 · 분할 칸 너비가 바뀌어도 본 영역 그대로
     document.body.append(ov);
     // 휠: 커서 자리를 중심으로 확대 · 축소 (트랙패드 두 손가락 이동은 이동)
     stage.addEventListener('wheel', (e) => {
@@ -108,9 +140,10 @@ const imgViewer = (() => {
     });
     const up = (e) => { pts.delete(e.pointerId); last = null; if (!pts.size) stage.classList.remove('grabbing'); };
     stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
-    stage.addEventListener('dblclick', (e) => { const r = stage.getBoundingClientRect(); if (s > fitS * 1.05) { fit(); apply(); } else zoomAt(2.5, e.clientX - r.left, e.clientY - r.top); });
+    stage.addEventListener('dblclick', (e) => { if (edit && meas.dbl()) return; /* 기준선 · 재기 중엔 확대 대신 경로 잇기 끝 */ const r = stage.getBoundingClientRect(); if (s > fitS * 1.05) { fit(); apply(); } else zoomAt(2.5, e.clientX - r.left, e.clientY - r.top); });
     ov.addEventListener('keydown', (e) => {
       if (edit && e.key === 'z' && (e.metaKey || e.ctrlKey) && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); return doUndo(); }
+      if (edit && meas.key(e)) { e.preventDefault(); e.stopPropagation(); return; } // 재기: 고른 점 · 경로 지우기 · 고른 것 풀기
       if (marking && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return setMarking(false); }
       const k = { ArrowLeft: () => go(at - 1), ArrowRight: () => go(at + 1), Escape: close, '+': () => zoomBy(1.4), '=': () => zoomBy(1.4), '-': () => zoomBy(1 / 1.4), 0: () => { fit(); apply(); } }[e.key];
       if (e.key === 'c' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); return copyLink(); }
@@ -124,11 +157,15 @@ const imgViewer = (() => {
     // 화면보다 작으면 가운데, 크면 가장자리 밖으로 너무 나가지 않게
     tx = sw <= W() ? (W() - sw) / 2 : Math.min(0, Math.max(W() - sw, tx));
     ty = sh <= H() ? (H() - sh) / 2 : Math.min(0, Math.max(H() - sh, ty));
-    img.style.transform = ink.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    img.style.transform = ink.style.transform = meas.svg.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    if (edit && layers.some((x) => !x.hidden && meas.hasText(x))) relabel(); else meas.overlay(); // 점 손잡이 · 재기 글은 화면에서 같은 크기
     lastW = W(); lastH = H();
     posBoxes();
     zoomTxt.textContent = `${Math.round(s * 100)}%`;
   }
+  let relabelAt = 0;
+  /** 확대 · 축소할 때 재기 글을 다시 (한 장면에 한 번) */
+  const relabel = () => { if (!relabelAt) relabelAt = requestAnimationFrame(() => { relabelAt = 0; paintInk(); }); };
   function fit() { const [w, h] = nat(); fitS = Math.min(W() / w, H() / h, 1); s = fitS; tx = (W() - w * s) / 2; ty = (H() - h * s) / 2; }
   function zoomAt(f, cx, cy) {
     const ns = Math.min(Math.max(s * f, fitS * 0.5, 0.02), Math.max(fitS * 40, 8));
@@ -162,32 +199,45 @@ const imgViewer = (() => {
     prevB.disabled = at === 0; nextB.disabled = at === list.length - 1;
     prevB.hidden = nextB.hidden = list.length < 2;
     pending = v || 'fit';
-    marks = []; undo = []; if (ink) paintInk();
+    layers = []; cur = 0; undo = []; if (ink) paintInk();
     paintMarks();
+    meas.reset();
+    rawB.hidden = !isRaw(it.url);
     if (img.getAttribute('src') === it.url && img.complete) { pending = null; place(v); showFlash(); } else img.src = it.url;
+  }
+  /** 카메라 RAW: 보정 화면을 열고, 닫을 때 바뀌었으면 화면의 그 사진들(여기 · 항목 안)을 새 그림으로 */
+  async function openRawEdit() {
+    if (edit) return toast(txt('app.imgview.busy_markup_raw'));
+    const it = list[at], url = it.url;
+    const { rawEditor } = await import('./raw.js');
+    rawEditor({ url, name: it.label }, async (changed) => {
+      if (changed) { pending = 'fit'; await refreshRaw(url); }
+      ov.focus({ preventScroll: true });
+    });
   }
   function open(items, i, v = null) {
     if (!ov) build();
     list = items;
     ov.hidden = false;
-    document.documentElement.classList.add('pdf-full'); // 뒤 화면은 감추고 스크롤 막기 (PDF 화면 가득과 같이)
+    frame.reveal();
     ov.focus({ preventScroll: true });
     requestAnimationFrame(() => go(i, v)); // 크기가 잡힌 뒤에 맞추기
   }
   function close() {
     if (!ov || ov.hidden || !leaveEdit()) return;
-    ov.hidden = true;
-    if (!document.querySelector('.att-pdf.full:not(.imgview)')) document.documentElement.classList.remove('pdf-full');
+    frame.hide(); // 분할로 닫았으면 다음엔 화면 가득으로, 팝업은 팝업으로 열려요
     if (location.search.includes('img=')) history.replaceState(null, '', location.pathname + location.hash); // 링크로 열었으면 주소를 원래대로
   }
   // ---- 마크업 ----
   const unit = () => Math.max(...nat()) / 700; // 굵기 · 글자 크기: 이미지 크기에 비례 (PDF 한 쪽 ≈ 700)
   const TEXT_SIZE = [16, 24, 36];
-  function sizeInk() { const [w, h] = nat(); ink.setAttribute('width', w); ink.setAttribute('height', h); ink.setAttribute('viewBox', `0 0 ${w} ${h}`); }
+  function sizeInk() { const [w, h] = nat(); ink.setAttribute('width', w); ink.setAttribute('height', h); ink.setAttribute('viewBox', `0 0 ${w} ${h}`); meas?.size(w, h); }
+  /** 도구 바꾸기 (기준선 · 재기는 imgmeasure.js가 누르기를 받아요) */
+  function setTool(t) { tool = t; meas.setMode(edit ? t : null); paintInk(); showEdit(); }
   /** 그린 것을 저장하지 않고 나가도 되면 true (묻고 나서 마크업을 끝내요) */
   function leaveEdit() {
     if (!edit) return true;
-    if (changed() && !confirm('저장하지 않은 마크업이 있어요. 버리고 나갈까요?')) return false;
+    if (changed() && !confirm(txt('app.imgview.leave_confirm'))) return false;
     setEdit(false, true);
     return true;
   }
@@ -200,49 +250,38 @@ const imgViewer = (() => {
     a.click();
   }
   async function setEdit(on, force = false) {
-    if (!on && !force && changed() && !confirm('고친 마크업을 버릴까요?')) return;
+    if (!on && !force && changed() && !confirm(txt('app.imgview.discard_confirm'))) return;
     if (on && !markPanel.hidden) toggleMarks(); // 마크업과 북마크는 하나씩
     const url = list[at]?.url, d = on ? imgInk.get(url) : null;
     if (!on && editBase) { pending = view(); img.src = url; } // 원본에서 고치다 그만두면 저장한 이미지로
-    edit = on; marks = []; undo = []; editBase = null;
-    if (d) { // 전에 마크업한 이미지: 원본을 불러와 그 위에 그린 것을 다시 (하나하나 지우고 · 옮기고 · 더할 수 있게)
-      const ok = await new Promise((res) => { const t = new Image(); t.onload = () => res(t.naturalWidth === img.naturalWidth && t.naturalHeight === img.naturalHeight); t.onerror = () => res(false); t.src = d.base; });
-      if (ok && edit && list[at]?.url === url) { editBase = d.base; marks = JSON.parse(JSON.stringify(d.marks)); pending = view(); img.src = d.base; }
-      else if (!ok) toast('마크업 원본을 찾지 못해서, 저장된 그림 위에 덧그려요', 3500);
+    edit = on; layers = []; cur = 0; undo = []; editBase = null;
+    if (d && d.base === url) layers = readLayers(d); // 원본 그대로에 레이어만 (보이는 것이 없을 때 저장한 것)
+    else if (d) { // 전에 마크업한 이미지: 원본을 불러와 그 위에 레이어를 다시 (하나하나 지우고 · 옮기고 · 더할 수 있게)
+      const ok = await new Promise((res) => { const t = new Image(); t.onload = () => res(t.naturalWidth === img.naturalWidth && t.naturalHeight === img.naturalHeight); t.onerror = () => res(false); viewable(d.base).then((u) => { t.src = u; }, () => res(false)); }); // HEIC 원본은 바꾼 그림으로 견줘요
+      if (ok && edit && list[at]?.url === url) { editBase = d.base; layers = readLayers(d); pending = view(); img.src = d.base; }
+      else if (!ok) toast(txt('app.imgview.no_original'), 3500);
     }
-    loaded = JSON.stringify(marks);
+    if (!edit) layers = [];
+    else if (!layers.length) layers = [newLayer()];
+    cur = Math.max(0, layers.findLastIndex((x) => !x.hidden));
+    loaded = JSON.stringify(layers);
+    layerUi.el.hidden = !on || layB.getAttribute('aria-pressed') !== 'true';
     if (on && !tool) tool = 'pen';
+    meas.setMode(on ? tool : null);
     paintInk(); showEdit();
   }
   function showEdit() {
     editB.setAttribute('aria-pressed', edit); bar.hidden = !edit; ov.classList.toggle('editing', edit);
     stage.dataset.tool = edit && tool ? tool : '';
     for (const b of tools) b.setAttribute('aria-pressed', tool === b.dataset.tool);
-    bUndo.disabled = !undo.length; bSave.disabled = !changed() || busy;
-    info.textContent = marks.length ? `그린 것 ${marks.length}` : '';
+    bUndo.disabled = !undo.length; ends.saveB.disabled = !changed() || busy; bExport.disabled = busy || !hasItems(layers);
+    ends.info.textContent = meas.info() || (L()?.items.length ? txt('app.imgview.strokes', { n: L().items.length }) : '');
+    layerUi.paint();
     // 색 · 굵기 (글자는 펜 색 · 크기 3단계)
-    const kind = tool === 'hl' ? 'hl' : tool === 'pen' || tool === 'text' ? 'pen' : null;
-    penOpts.hidden = !kind;
-    if (!kind) return;
-    const P = PEN[kind], q = penPick[kind];
-    const keep = () => { try { localStorage.setItem('outliner.pdfpen', JSON.stringify(penPick)); } catch {} showEdit(); };
-    penOpts.replaceChildren(
-      ...P.colors.map((c, i) => {
-        const b = mk('button', 'att-swatch'); b.type = 'button'; b.style.setProperty('--c', rgbCss(c)); b.setAttribute('aria-pressed', q.c === i);
-        b.title = '색'; b.setAttribute('aria-label', `색 ${i + 1}`); b.onclick = () => { q.c = i; keep(); };
-        return b;
-      }),
-      ...P.widths.map((_, i) => {
-        const b = mk('button', 'att-btn att-ico att-fit att-width'); b.type = 'button'; b.setAttribute('aria-pressed', q.w === i);
-        const dot = mk('span', 'att-dot'), px = kind === 'hl' ? 5 + i * 3 : 2 + i * 2.5;
-        Object.assign(dot.style, { width: `${px}px`, height: `${px}px`, background: rgbCss(P.colors[q.c] ?? P.colors[0]) });
-        b.append(dot); b.title = tool === 'text' ? ['작게', '보통', '크게'][i] : ['가늘게', '보통', '굵게'][i]; b.setAttribute('aria-label', b.title); b.onclick = () => { q.w = i; keep(); };
-        return b;
-      }),
-    );
+    penOptions(penOpts, tool === 'hl' ? 'hl' : tool === 'pen' || tool === 'text' ? 'pen' : null, showEdit, { big: tool === 'text' });
   }
-  const snap = () => { undo.push(JSON.stringify(marks)); if (undo.length > 200) undo.shift(); };
-  function doUndo() { if (!undo.length) return; marks = JSON.parse(undo.pop()); paintInk(); showEdit(); }
+  const snap = () => { undo.push(JSON.stringify({ layers, cur })); if (undo.length > 200) undo.shift(); };
+  function doUndo() { if (!undo.length) return; const st = JSON.parse(undo.pop()); layers = st.layers; cur = Math.min(st.cur, layers.length - 1); meas.reset(); paintInk(); showEdit(); }
   function inkPath(m) {
     const p = document.createElementNS(SVG, 'path');
     p.setAttribute('d', svgPathD(m.pts)); p.setAttribute('stroke', rgbCss(m.color)); p.setAttribute('stroke-opacity', m.alpha); p.setAttribute('stroke-width', m.width);
@@ -255,27 +294,41 @@ const imgViewer = (() => {
     m.text.split('\n').forEach((line, k) => { const sp = document.createElementNS(SVG, 'tspan'); sp.setAttribute('x', m.x); sp.setAttribute('dy', k ? m.size * 1.2 : 0); sp.textContent = line || ' '; t.append(sp); });
     return t;
   }
-  function paintInk() { ink.replaceChildren(...marks.map((m, i) => (m.t === 'text' ? textEl(m, i) : inkPath(m)))); }
-  const imgPt = (e) => { const r = stage.getBoundingClientRect(), [w, h] = nat(); return [Math.max(0, Math.min(w, (e.clientX - r.left - tx) / s)), Math.max(0, Math.min(h, (e.clientY - r.top - ty) / s))]; };
+  const isInk = (m) => Array.isArray(m?.pts) && (m.t === 'ink' || !m.t); // 펜 · 형광펜 자국
+  /** 레이어마다 한 묶음(g), 아래 레이어부터 — 숨긴 레이어는 비워요. 지금 레이어(cur)의 글자만 끌 수 있어요 */
+  function paintInk() {
+    ink.replaceChildren(...layers.map((Ly, li) => {
+      const g = document.createElementNS(SVG, 'g');
+      if (Ly.hidden) return g;
+      if (li === cur) g.setAttribute('class', 'cur');
+      Ly.items.forEach((m, i) => { if (m.t === 'text') g.append(textEl(m, i)); else if (isInk(m)) g.append(inkPath(m)); });
+      meas.draw(g, Ly, li === cur);
+      return g;
+    }));
+    meas.overlay();
+  }
+  const imgPt = (e) => { const r = stage.getBoundingClientRect(), [w, h] = nat(); return [clamp((e.clientX - r.left - tx) / s, 0, w), clamp((e.clientY - r.top - ty) / s, 0, h)]; };
   async function askMarkText(m) {
-    const r = await askText(m ? '글자 고치기' : '글자 넣기', m?.text ?? '', m
-      ? [{ label: '지우기', value: 'del', danger: true }, { label: '취소', value: null }, { label: '고치기', value: 'ok', primary: true }]
-      : [{ label: '취소', value: null }, { label: '넣기', value: 'ok', primary: true }]);
+    const r = await askText(m ? txt('app.imgview.edit_text') : txt('app.imgview.add_text'), m?.text ?? '', m
+      ? [{ label: txt('app.imgview.delete'), value: 'del', danger: true }, { label: txt('common.cancel'), value: null }, { label: txt('app.imgview.edit'), value: 'ok', primary: true }]
+      : [{ label: txt('common.cancel'), value: null }, { label: txt('app.imgview.add'), value: 'ok', primary: true }]);
     ov.focus({ preventScroll: true });
     return r;
   }
   /** 마크업 중 누르기: 처리했으면 true */
   function markDown(e) {
-    const hitText = e.target.closest?.('.imgview-ink text');
-    if (hitText && tool !== 'pen' && tool !== 'hl' && tool !== 'erase') { dragText(e, +hitText.dataset.i); return true; }
-    if (!tool) return false;
+    const hitText = e.target.closest?.('.imgview-ink g.cur text');
+    if (hitText && (!tool || tool === 'text')) { dragText(e, +hitText.dataset.i); return true; }
+    if (!tool || !L()) return false;
+    if (L().hidden) { snap(); delete L().hidden; paintInk(); showEdit(); } // 숨긴 레이어에 그리면 다시 보여요
+    if (tool === 'ref' || tool === 'measure') return e.pointerType !== 'touch' && meas.down(e); // 두 손가락은 확대 · 이동
     e.preventDefault();
     if (tool === 'text') {
       const [x, y] = imgPt(e), q = penPick.pen;
       askMarkText(null).then((r) => {
         if (r?.action !== 'ok' || !r.text) return;
         const size = TEXT_SIZE[q.w] * unit();
-        snap(); marks.push({ t: 'text', x, y: y + size * 0.85, text: r.text, color: PEN.pen.colors[q.c] ?? PEN.pen.colors[0], size }); // 누른 자리가 글의 왼쪽 위 (y는 첫 줄 기준선)
+        snap(); L().items.push({ t: 'text', x, y: y + size * 0.85, text: r.text, color: PEN.pen.colors[q.c] ?? PEN.pen.colors[0], size }); // 누른 자리가 글의 왼쪽 위 (y는 첫 줄 기준선)
         paintInk(); showEdit();
       });
       return true;
@@ -285,7 +338,7 @@ const imgViewer = (() => {
     return true;
   }
   function dragText(e, i) {
-    const m = marks[i], el = ink.querySelector(`text[data-i="${i}"]`), [x0, y0] = imgPt(e), mx = m.x, my = m.y;
+    const m = L().items[i], el = ink.querySelector(`g.cur text[data-i="${i}"]`), [x0, y0] = imgPt(e), mx = m.x, my = m.y;
     let moved = false;
     try { stage.setPointerCapture(e.pointerId); } catch {}
     const move = (ev) => {
@@ -296,130 +349,130 @@ const imgViewer = (() => {
       el.setAttribute('x', m.x); el.setAttribute('y', m.y); for (const sp of el.children) sp.setAttribute('x', m.x);
     };
     const up = () => {
-      stage.removeEventListener('pointermove', move); stage.removeEventListener('pointerup', up); stage.removeEventListener('pointercancel', up);
       if (moved) { paintInk(); showEdit(); return; }
       askMarkText(m).then((r) => {
         if (!r?.action) return;
         snap();
-        if (r.action === 'del' || !r.text) marks.splice(i, 1); else m.text = r.text;
+        if (r.action === 'del' || !r.text) L().items.splice(i, 1); else m.text = r.text;
         paintInk(); showEdit();
       });
     };
-    stage.addEventListener('pointermove', move); stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+    dragPointer({ move, up, on: stage });
   }
   function eraseDrag(e) {
     let snapped = false;
     const rub = (ev) => {
       const [x, y] = imgPt(ev), d = 8 / s;
-      const keep = marks.filter((m) => m.t === 'text' || !nearPolyline(m.pts, x, y, d + m.width / 2));
-      if (keep.length === marks.length) return;
+      const its = L().items, keep = its.filter((m) => !(isInk(m) && nearPolyline(m.pts, x, y, d + m.width / 2)) && !meas.near(m, x, y, d)); // 지금 레이어의 펜 자국 · 재기 경로
+      if (keep.length === its.length) return;
       if (!snapped) { snap(); snapped = true; }
-      marks = keep; paintInk(); showEdit();
+      L().items = keep; paintInk(); showEdit();
     };
     let last = { id: e.pointerId, x: e.clientX, y: e.clientY };
     const track = (ev) => { last = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; rub(ev); };
     rub(e);
-    const up = () => { removeEventListener('pointermove', track); removeEventListener('pointerup', up); abortDraw = null; };
-    abortDraw = () => { up(); return last; };
-    addEventListener('pointermove', track); addEventListener('pointerup', up);
+    const stop = dragPointer({ move: track, up: () => { abortDraw = null; } });
+    abortDraw = () => { stop(); abortDraw = null; return last; };
   }
   function drawDrag(e) {
-    const st = penStyle(tool), p0 = imgPt(e), pts = [p0];
-    const m = { t: 'ink', pts, color: st.color, alpha: st.alpha, width: st.width * unit() };
+    const st = penStyle(tool), m = { t: 'ink', pts: [imgPt(e)], color: st.color, alpha: st.alpha, width: st.width * unit() };
     const path = inkPath(m); ink.append(path);
-    // 직선: Shift를 누르고 그리거나, 긋다가 잠깐 멈추면 처음 점에서 지금 점까지 곧은 선으로 (PDF 펜과 같아요)
-    let straight = false, end = p0, holdAt = p0, hold = 0;
-    const shown = () => (straight ? [pts[0], end] : pts);
-    const paint = () => path.setAttribute('d', svgPathD(shown()));
-    const armHold = () => { clearTimeout(hold); hold = setTimeout(() => { if (!straight && pts.length > 3 && Math.hypot(end[0] - p0[0], end[1] - p0[1]) * s > 24) { straight = true; paint(); } }, 550); };
-    const move = (ev) => {
-      const evs = ev.getCoalescedEvents?.();
-      for (const ce of evs?.length ? evs : [ev]) {
-        const p = imgPt(ce), q = pts.at(-1);
-        end = p;
-        if (!straight && Math.hypot(p[0] - q[0], p[1] - q[1]) * s >= 1.5) pts.push(p);
-      }
-      if (ev.shiftKey) straight = true;
-      if (Math.hypot(end[0] - holdAt[0], end[1] - holdAt[1]) * s > 4) { holdAt = end; armHold(); }
-      paint();
-    };
-    paint(); armHold();
-    let last = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    const track = (ev) => { last = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; move(ev); };
-    const off = () => { removeEventListener('pointermove', track); removeEventListener('pointerup', up); clearTimeout(hold); abortDraw = null; };
-    abortDraw = () => { off(); path.remove(); return last; }; // 두 번째 손가락이 닿으면 긋던 선은 버리고 확대 · 이동으로
-    const up = (ev) => {
-      off();
-      move(ev);
-      const line = shown();
-      if (line.length < 2 || (line.length === 2 && Math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1]) < 0.5 / s)) line.splice(1, line.length, [line[0][0] + 0.5 / s, line[0][1]]); // 한 번 콕 = 점
-      snap(); marks.push({ ...m, pts: simplifyPts(line, 0.4 / s) });
-      paintInk(); showEdit();
-    };
-    addEventListener('pointermove', track); addEventListener('pointerup', up);
+    let last = null;
+    const track = (ev) => { last = { id: ev.pointerId, x: ev.clientX, y: ev.clientY }; };
+    track(e);
+    const stop = dragStroke(e, {
+      at: imgPt, unit: 1 / s, track, paint: (pts) => path.setAttribute('d', svgPathD(pts)),
+      done: (pts) => { abortDraw = null; snap(); L().items.push({ ...m, pts: simplifyPts(pts, 0.4 / s) }); paintInk(); showEdit(); },
+    });
+    abortDraw = () => { stop(); path.remove(); abortDraw = null; return last; }; // 두 번째 손가락이 닿으면 긋던 선은 버리고 확대 · 이동으로
   }
-  /** 그린 것을 입힌 새 이미지를 올리고, 이 이미지가 든 항목의 첨부를 그 파일로 바꿔요 (원래 파일은 첨부 관리에서 지울 수 있어요) */
-  async function save() {
-    if (!changed() || busy) return;
-    const it = list[at], url = it.url, base = editBase || url; // 지금 화면의 그림(img) = 원본
-    const nid = it.el?.closest('.node')?.dataset.nid;
-    let n = state.nodes.get(nid != null ? +nid : state.zoom);
-    if (!n?.content.includes(url)) n = [...state.nodes.values()].find((x) => x.content?.includes(url));
-    if (!n) return toast('이 이미지가 들어 있는 항목을 찾지 못했어요', 4000);
-    busy = true; bSave.textContent = '저장 중…'; showEdit();
-    try {
-      if (!marks.length && editBase) { // 그린 것을 다 지웠으면 원본으로 되돌려요 (새 파일 없이)
-        await flushAll();
-        copyMarks('img', url, base);
-        await updateNode(n.id, { content: n.content.split(url).join(base) });
-        const v = view();
-        marks = []; undo = []; edit = false; editBase = null; loaded = '[]';
-        it.url = base; it.el = null; pending = v; img.src = base;
-        paintInk(); toast('마크업을 지워 원본 이미지로 되돌렸어요');
-        return;
-      }
-      const [w, h] = nat(), c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const g = c.getContext('2d');
-      g.drawImage(img, 0, 0);
-      for (const m of marks) {
+  /** 고른 레이어(ids)를 이미지 위에 입힌 캔버스 — 지금 화면의 그림(img) = 원본 */
+  function render(ids) {
+    const [w, h] = nat(), c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d'), font = getComputedStyle(document.body).fontFamily;
+    g.drawImage(img, 0, 0);
+    for (const Ly of layers) {
+      if (!ids.includes(Ly.id)) continue;
+      for (const m of Ly.items) {
         g.save();
         if (m.t === 'text') {
-          g.fillStyle = rgbCss(m.color); g.font = `${m.size}px ${getComputedStyle(document.body).fontFamily}`; g.textBaseline = 'alphabetic';
+          g.fillStyle = rgbCss(m.color); g.font = `${m.size}px ${font}`; g.textBaseline = 'alphabetic';
           m.text.split('\n').forEach((line, k) => g.fillText(line, m.x, m.y + k * m.size * 1.2));
-        } else {
+        } else if (isInk(m)) {
           g.globalAlpha = m.alpha; if (m.alpha < 1) g.globalCompositeOperation = 'multiply';
           g.strokeStyle = rgbCss(m.color); g.lineWidth = m.width; g.lineCap = g.lineJoin = 'round';
           g.stroke(new Path2D(svgPathD(m.pts)));
         }
         g.restore();
       }
-      const jpg = /\.jpe?g$/i.test(url);
-      const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('이미지를 만들지 못했어요'))), jpg ? 'image/jpeg' : 'image/png', 0.92));
-      const fd = new FormData(); fd.append('file', blob, `${(it.label || 'image').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) || 'image'}.${jpg ? 'jpg' : 'png'}`);
-      const r = await (await fetch('/api/upload', { method: 'POST', headers: { 'X-Client-Id': CLIENT_ID }, body: fd })).json();
-      if (r.error) throw new Error(r.error);
+      meas.burn(g, Ly, font); // 기준선 · 재기 경로 · 길이 글
+    }
+    return c;
+  }
+  const isPhoto = (url) => /\.(jpe?g|heic|heif)$/i.test(url) || isRaw(url); // 사진(HEIC · RAW 포함)은 JPEG로
+  const toBlob = (c, jpg) => new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error(txt('app.imgview.render_failed')))), jpg ? 'image/jpeg' : 'image/png', 0.92));
+  const fileName = (it, jpg) => `${(it.label || 'image').replace(/[\\/:*?"<>|]/g, '').slice(0, 40) || 'image'}.${jpg ? 'jpg' : 'png'}`;
+  /** 저장: 보이는 레이어를 입힌 새 이미지를 올리고, 이 이미지가 든 항목의 첨부를 그 파일로 바꿔요 (원래 파일은 첨부 관리에서 지울 수 있어요)
+   *  원본 + 레이어 전부(숨긴 것까지)는 img_ink에 — 보이는 것이 없으면 새 파일 없이 원본으로, 레이어는 원본 주소에 기억해요 */
+  async function save() {
+    if (!changed() || busy) return;
+    const it = list[at], url = it.url, base = editBase || url;
+    const nid = it.el?.closest('.node')?.dataset.nid;
+    let n = state.nodes.get(nid != null ? +nid : state.zoom);
+    if (!n?.content.includes(url)) n = [...state.nodes.values()].find((x) => x.content?.includes(url));
+    if (!n) return toast(txt('app.imgview.no_item'), 4000);
+    busy = true; showEdit();
+    const keep = hasItems(layers) ? JSON.parse(JSON.stringify(layers)) : null;
+    const finish = (u, msg) => {
+      const v = view();
+      layers = []; cur = 0; undo = []; edit = false; editBase = null; loaded = '[]';
+      it.url = u; it.el = null;
+      if (img.getAttribute('src') === u && img.complete) place(v); else { pending = v; img.src = u; }
+      meas.setMode(null); layerUi.el.hidden = true;
+      paintInk(); toast(txt(msg));
+    };
+    return ends.saving(async () => {
+      if (!hasItems(layers, false)) {
+        await flushAll();
+        if (url !== base) { copyMarks('img', url, base); await swapFile(n, url, base); }
+        if (keep) imgInk.set(base, { base, layers: keep }); else imgInk.delete(base);
+        saveImgInk();
+        return finish(base, keep ? 'app.imgview.saved_hidden' : 'app.imgview.reverted');
+      }
+      const jpg = isPhoto(url);
+      const blob = await toBlob(render(layers.filter((x) => !x.hidden).map((x) => x.id)), jpg);
+      const r = await uploadFile(blob, fileName(it, jpg));
       await flushAll();
       copyMarks('img', url, r.url); // 북마크도 새 파일로 (영역은 그대로)
-      imgInk.set(r.url, { base, marks: JSON.parse(JSON.stringify(marks)) }); saveImgInk(); // 원본 + 그린 것을 기억해 다음에 다시 고칠 수 있게
-      await updateNode(n.id, { content: n.content.split(url).join(r.url) });
-      const v = view();
-      marks = []; undo = []; edit = false; editBase = null; loaded = '[]';
-      it.url = r.url; it.el = null;
-      pending = v; img.src = r.url;
-      paintInk();
-      toast('마크업한 이미지를 저장했어요');
-    } catch (err) { toast(`저장하지 못했어요: ${err.message}`, 4000); } finally { busy = false; bSave.textContent = '저장'; showEdit(); }
+      imgInk.set(r.url, { base, layers: keep }); // 원본 + 레이어를 기억해 다음에 다시 고칠 수 있게
+      if (imgInk.get(base)?.base === base) imgInk.delete(base); // 원본에 붙여 두었던 레이어는 이제 새 이미지 쪽에
+      saveImgInk();
+      await swapFile(n, url, r.url);
+      return finish(r.url, 'app.imgview.saved');
+    }, { busy: txt('app.imgview.saving'), failed: (e) => toast(txt('app.imgview.save_failed', { message: e.message }), 4000), done: () => { busy = false; showEdit(); } });
+  }
+  /** 내보내기: 레이어를 골라 (여러 개) 그 레이어만 입힌 그림을 내려받아요 — 저장과 상관없이 지금 그린 그대로 */
+  async function exportLayers() {
+    if (busy || !hasItems(layers)) return;
+    const ids = await askLayers(layers);
+    ov.focus({ preventScroll: true });
+    if (!ids) return;
+    const it = list[at], jpg = isPhoto(editBase || it.url);
+    try {
+      saveFile(await toBlob(render(ids), jpg), fileName(it, jpg));
+      toast(txt('app.imgview.exported', { n: ids.length }));
+    } catch (err) { toast(txt('app.imgview.save_failed', { message: err.message }), 4000); }
   }
   // ---- 북마크 ----
   const curMarks = () => (list[at] ? imgMarks.get(list[at].url) || [] : []);
   function setMarking(on) {
     marking = on; stage?.classList.toggle('marking', on);
-    markAddB.innerHTML = PDF_ICON.markAdd; markAddB.append(on ? ' 이미지 위에서 끌어 영역을 그려요 (Esc 취소)' : ' 영역 지정해 북마크 만들기');
+    markAddB.innerHTML = ICONS.markAdd; markAddB.append(on ? txt('app.imgview.area_hint') : txt('app.imgview.area_title'));
     markAddB.setAttribute('aria-pressed', on);
   }
   function toggleMarks() {
-    if (edit) return toast('마크업 중에는 북마크를 만들 수 없어요 — 저장하거나 취소한 뒤에');
+    if (edit) return toast(txt('app.imgview.busy_markup'));
     markPanel.hidden = !markPanel.hidden;
     ov.classList.toggle('marks', !markPanel.hidden);
     if (markPanel.hidden) setMarking(false);
@@ -432,7 +485,10 @@ const imgViewer = (() => {
     boxes.replaceChildren(...curMarks().map((m) => {
       const el = mk('div', 'att-pdfmark'); el.dataset.id = m.id; el._r = m.r;
       const tag = mk('span', 'att-pdfmarktag'); tag.textContent = m.name; el.append(tag);
-      return el;
+      return editableMark(el, m, { // 끌어 옮기기 · 모서리 · 변으로 크기 (영역 지정 중에는 빼고)
+        size: () => { const [w, h] = nat(); return [w * s, h * s]; }, place: (r) => { el._r = r; posBoxes(); },
+        active: () => !marking && !markPanel.hidden, save: (r) => updateMark('img', list[at].url, m.id, { r }),
+      });
     }));
     posBoxes();
   }
@@ -456,32 +512,18 @@ const imgViewer = (() => {
     setTimeout(() => el.classList.remove('flash'), 2600);
   }
   function goMark(m) { place(around(m.r)); flashR = m.r; showFlash(); }
-  function drawMark(e) {
+  async function drawMark(e) {
     e.preventDefault();
-    const r0 = stage.getBoundingClientRect(), [w, h] = nat();
-    // 이미지 안쪽으로만
-    const at2 = (ev) => [Math.max(tx, Math.min(tx + w * s, ev.clientX - r0.left)), Math.max(ty, Math.min(ty + h * s, ev.clientY - r0.top))];
-    const a = at2(e);
-    let b = a;
-    const rb = mk('div', 'att-pdfmark drawing'); boxes.append(rb);
-    const paint = () => Object.assign(rb.style, { left: `${Math.min(a[0], b[0])}px`, top: `${Math.min(a[1], b[1])}px`, width: `${Math.abs(b[0] - a[0])}px`, height: `${Math.abs(b[1] - a[1])}px` });
-    const mv = (ev) => { b = at2(ev); paint(); };
-    const up = async (ev) => {
-      removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
-      b = at2(ev); rb.remove();
-      if (Math.abs(b[0] - a[0]) < 8 || Math.abs(b[1] - a[1]) < 8) return toast('조금 더 크게 끌어 영역을 그려요');
-      const R = (v) => Math.round(v * 10000) / 10000;
-      const r = [R((Math.min(a[0], b[0]) - tx) / s / w), R((Math.min(a[1], b[1]) - ty) / s / h), R(Math.abs(b[0] - a[0]) / s / w), R(Math.abs(b[1] - a[1]) / s / h)];
-      const url = list[at].url, name0 = `영역 ${(imgMarks.get(url)?.length || 0) + 1}`;
-      const ans = await askText('북마크 이름', name0, [{ label: '취소', value: null }, { label: '만들기', value: 'save', primary: true }], '', { select: true });
-      ov.focus({ preventScroll: true });
-      if (!ans) return;
-      const m = addMark('img', url, { r, name: ans.text.trim() || name0 });
-      setMarking(false);
-      copyMarkLink(m.name, markHref('img', url, m));
-    };
-    addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
-    paint();
+    const [w, h] = nat(), el = mk('div', 'att-pdfmark drawing'); boxes.append(el);
+    const r = await dragBox(e, { // 이미지 안쪽으로만
+      area: () => { const b = stage.getBoundingClientRect(); return { left: b.left + tx, top: b.top + ty, width: w * s, height: h * s }; },
+      place: (x) => { el._r = x; posBoxes(); },
+    });
+    el.remove();
+    if (!r) return toast(txt('app.markup.area_too_small'));
+    const url = list[at].url, m = await newMark('img', url, { r }, txt('app.imgview.area_name', { v1: (imgMarks.get(url)?.length || 0) + 1 }));
+    ov.focus({ preventScroll: true });
+    if (m) setMarking(false);
   }
   async function copyLink() {
     const it = list[at];
@@ -489,7 +531,7 @@ const imgViewer = (() => {
     const v = view();
     if (v[2] < 0.999 || v[3] < 0.999) q.set('v', v.join(','));
     const url = `${location.origin}/?${q}${state.zoom === null ? '' : `#${state.zoom}`}`;
-    try { await navigator.clipboard.writeText(url); toast('지금 보는 영역의 링크를 복사했어요'); } catch { toast(url, 6000); }
+    try { await navigator.clipboard.writeText(url); toast(txt('app.imgview.link_copied')); } catch { toast(url, 6000); }
   }
   // 화면에 있는 이미지들 (문서 순서) → 보기 목록
   const onScreen = () => [...document.querySelectorAll('#titleatt .att-img, #tree .att-img')].map((a) => {
@@ -512,6 +554,8 @@ const imgViewer = (() => {
     },
     close,
     isOpen: () => !!ov && !ov.hidden,
+    /** 마크업 중인 레이어 (복사본) · 지금 레이어 번호 — 살펴보기용 (테스트) */
+    layers: () => ({ layers: JSON.parse(JSON.stringify(layers)), cur, edit }),
   };
 })();
 

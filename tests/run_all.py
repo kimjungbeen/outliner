@@ -9,7 +9,7 @@ WRAP = [os.path.join(ROOT, "tests", "platform_wrap.py")] if sys.platform == "dar
 PY = sys.executable
 for k in ("NO_PROXY", "no_proxy"): os.environ[k] = ",".join(filter(None, [os.environ.get(k), "127.0.0.1,localhost"]))  # 시스템 프록시가 있어도 앱 서버엔 바로
 TWO = {"keys_test.py", "commands_test.py", "dropbox_test.py"}
-SELF = {"windows_test.py", "boundary_test.py"}  # 스스로 서버를 켜거나 서버가 필요 없어요
+SELF = {"windows_test.py", "filebang_test.py", "boundary_test.py", "backend_test.py", "frontend_test.py", "pick_test.py", "picktree_test.py", "apply_test.py", "changelog_test.py", "vault_test.py"}  # 스스로 서버를 켜거나 서버가 필요 없어요
 
 
 def free(port):  # 앞서 남은 서버가 같은 포트를 쓰고 있으면 끄고 시작해요 (남은 서버에 붙으면 다른 테스트의 데이터가 섞여요)
@@ -57,6 +57,8 @@ def run(name):
 
 
 names = sys.argv[1:] or sorted(f for f in os.listdir(os.path.join(ROOT, "tests")) if f.endswith("_test.py"))
+if missing := [n for n in names if not os.path.exists(os.path.join(ROOT, "tests", n))]:
+    sys.exit(f"없는 테스트예요: {', '.join(missing)} (예: hist_test.py)")  # 파일이 없으면 0개 통과가 OK로 보여요
 total_p, bad = 0, {}
 for n in names:
     p, f, out = run(n)

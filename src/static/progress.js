@@ -2,10 +2,11 @@
 //  · 서버와 주고받는 중이면 저절로 (0.3초 넘게 걸릴 때만 — 빠른 요청은 깜빡이지 않게): 움직이는 막대
 //  · 얼마나 됐는지 아는 일(파일 올리기 · PDF 불러오기)은 progress()로: 채워지는 막대
 // 앱이 처음 뜰 때도(html.booting) 막대를 보여줘요. 다른 모듈보다 먼저 읽혀야 해요 (app.js 맨 첫 import).
+import { txt } from './text.js';
 const DELAY = 300;
 const QUIET = /\/api\/(events|ping)\b/; // 늘 열려 있거나 주기적으로 오가는 요청은 빼요
 const bar = document.createElement('div');
-bar.id = 'progress'; bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', '불러오는 중'); bar.hidden = true;
+bar.id = 'progress'; bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', txt('app.progress.loading')); bar.hidden = true;
 const fill = document.createElement('div');
 bar.append(fill);
 (document.body ?? document.documentElement).append(bar);

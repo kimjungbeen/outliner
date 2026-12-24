@@ -1,22 +1,34 @@
 // 플러그인 UI 부품 (앱 바탕) — 플러그인은 api.ui로만 써요. 모든 플러그인 창이 같은 디자인 언어(모양 · 움직임 · 말투)를 쓰게 앱이 줘요.
 //   화면 짜기: sheet(상태 · body로 그린 창) + VStack · HStack · Text · Button · TextField … (view/view.js — SwiftUI처럼 코드로)
-//   창: form(칸 · 미리 보기 — 데이터로) · dialog · choose · ask · confirmDelete · shell · prompt(고르는 입력창) · toast
+//   층: ① 원자(view.js — 배치 · 글 · 입력 · 표시) ② 그릇(sheet 창 · floating 떠 있는 막대 · popover 붙는 작은 칸(popover.js) · toast)
+//       ③ 조합(PickList 치고 고르는 목록 · form 칸 + 미리 보기 · choose/confirmDelete 고르기 · 입력 기록) ④ 플러그인은 ③에 값과 함수만
+//   창: form(칸 · 미리 보기 — 데이터로) · prompt(고르는 입력창 — PickList) · dialog · choose · ask · confirmDelete · shell · toast
 //   글: 창에 넣는 글은 rich 글 — 글자 그대로에 **굵게** · `코드` · 줄바꿈만 (플러그인은 HTML을 쓰지 않아요)
-//   부품: el · esc · tips(접은 도움말) · splitDialog(두 칸 창) · historyPanel(입력 기록) · icon
+//   부품: el · esc · icon
 //   입력 기록: remember(칸, 값) · loadHistory(칸) · toggleFavValue(칸, 값) ★ · forget(칸, 값) 한 줄 지우기 · clearHistory(칸, { favs }) 비우기 — 기록 줄마다 ✕ · ⇧Delete · ⌘⌫
 //   CSS 클래스(style.css '플러그인 UI 부품'): wfx-input · wfx-btn(ghost · danger) · wfx-seg · wfx-flag · wfx-row · wfx-split · wfx-col · wfx-preview · wfx-presets · wfx-pill · wfx-help · wfx-more · wfx-after · wfx-actions …
 import { http, toast as coreToast } from './base.js';
 import { askText, modal, modalShell } from './dialog.js';
-import { LINK_ICON } from './app.js';
-import { PDF_ICON } from './markup.js';
-import { rich, makeForm, previewRow } from './uiform.js';
-import { mount } from './view/view.js';
+
+import { through } from './answers.js';
+import { rich, makeForm, keepForm, sayForm, useForm } from './uiform.js';
+import { claimSplit, releaseSplit } from './split.js';
+import { floatWindow } from './front.js';
+import { mount, VStack, Text, Button, Marked } from './view/view.js';
+import { PickList, hitParts } from './view/pick.js';
+import { txt } from './text.js';
+import { icon as appIcon } from './icons.js';
+import { dragCorner } from './kit/drag.js';
+import { readLocal, writeLocal } from './kit/local.js';
 // 코드로 화면 짜기 (SwiftUI처럼) — view.js 그대로. 쓰는 법은 view/README.md
 export { mount, VStack, HStack, ZStack, Grid, Spacer, Divider, Section, List, ForEach, Disclosure, Text, Rich, Marked, LabeledValue, Badge,
-  Button, IconButton, Chip, Segmented, TextField, Toggle, Checkbox, Link, Picker, Embed, ColorWell, Swatch, Image, Audio, Meter, Dot, Spinner, Icon, Lines, Actions } from './view/view.js';
-export { rich, previewRow };
-export const esc = (s) =>
-  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  Button, IconButton, Chip, Element, Segmented, TextField, Toggle, Checkbox, Link, Picker, Embed, ColorWell, Swatch, Image, Audio, Meter, Dot, Spinner, Icon, Lines, Actions } from './view/view.js';
+// 치고 고르는 목록 (⌘/ · prompt · jump · find가 같은 것) — view/pick.js
+export { PickList, PickRow, hitParts } from './view/pick.js';
+// 붙는 작은 칸 (태그 목록 · 태그 메뉴 · 글자 메뉴 · 툴팁이 같은 자리 잡기) — popover.js
+export { popover, anchor } from './popover.js';
+export { rich };
+export { escapeHtml as esc } from './kit/text.js';
 
 export function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -72,19 +84,12 @@ export async function clearHistory(key, { favs = false } = {}) {
   await saveHistory(key, h);
   return h;
 }
-/** 기록 한 줄의 ✕ 단추 (지우기) — 줄에 마우스를 올리거나 고르면 보여요 */
-function delBtn(onDel) {
-  const b = el('button', 'wfx-del', '✕'); b.type = 'button'; b.title = '기록에서 지우기 (⇧Delete · ⌘⌫)'; b.setAttribute('aria-label', '기록에서 지우기');
-  b.onmousedown = (e) => e.preventDefault();
-  b.onclick = (e) => { e.stopPropagation(); onDel(); };
-  return b;
-}
 export function ago(t) {
   const s = Math.max(0, (Date.now() - t) / 1000);
-  if (s < 60) return '방금';
-  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
-  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
+  if (s < 60) return txt('app.ui.just_now');
+  if (s < 3600) return txt('app.ui.minutes_ago', { floor: Math.floor(s / 60) });
+  if (s < 86400) return txt('app.ui.hours_ago', { floor: Math.floor(s / 3600) });
+  if (s < 86400 * 30) return txt('app.ui.days_ago', { floor: Math.floor(s / 86400) });
   return new Date(t).toLocaleDateString('sv-SE');
 }
 /** 기록 → 보여 줄 항목들: ★ (넣은 순) → 최근 (★ 제외, 최근 순) */
@@ -95,203 +100,105 @@ function historyEntries(h) {
     ...h.recent.filter((x) => !favKeys.has(hk(x.v))).map((x) => ({ v: x.v, kind: 'recent', t: x.t })),
   ];
 }
-/** 접어 둔 도움말 (눌러야 펼쳐져요) — 식 · 패턴 설명이 창을 길게 만들지 않게 */
-export const tips = (html, label = '도움말') => `<details class="wfx-tips"><summary>${label}</summary><div class="wfx-help">${html}</div></details>`;
-/** 넓은 두 칸 창: 왼쪽 입력 · 오른쪽 미리 보기 (좁은 화면에서는 위아래로), 버튼은 아래에 붙어 스크롤해도 보여요 */
-export const splitDialog = (w) => queueMicrotask(() => w.closest('.wfx-dialog')?.classList.add('split'));
-/** 대화상자 안에 넣는 기록 목록 (여러 칸 입력용, 예: 치환의 찾기→바꾸기). show(v)=보여 줄 글, onPick(v)=눌렀을 때 */
-export function historyPanel(key, { show = (v) => String(v), onPick = () => {} } = {}) {
-  const box = el('div', 'wfx-hist');
-  const paint = (h) => {
-    const list = historyEntries(h);
-    box.replaceChildren();
-    box.hidden = !list.length; // 기록이 없으면 칸도 숨겨요
-    for (const it of list) {
-      const row = el('div', 'wfx-hist-row' + (it.kind === 'fav' ? ' fav' : ''));
-      const star = el('button', 'wfx-star' + (it.kind === 'fav' ? ' on' : ''), it.kind === 'fav' ? '★' : '☆');
-      star.type = 'button'; star.title = it.kind === 'fav' ? '즐겨찾기에서 빼기' : '즐겨찾기';
-      star.onclick = async (e) => { e.stopPropagation(); paint(await toggleFavValue(key, it.v)); };
-      const txt = el('span', 'wfx-hist-text', show(it.v));
-      const when = el('span', 'wfx-hist-when', it.t ? ago(it.t) : '');
-      row.append(star, txt, when, delBtn(async () => paint(await forget(key, it.v))));
-      row.onclick = () => onPick(it.v);
-      box.append(row);
-    }
-  };
-  loadHistory(key).then(paint);
-  return box;
-}
-
-// ---- 명령 팔레트 ----
+// ---- 고르는 입력창 (prompt) ----
+// 앱의 치고 고르는 목록(view/pick.js — ⌘/ · jump · find와 같은 모양)을 위쪽 찾기 창(sheet 'palette')에 띄워요.
 // resultItems: 문자열 목록(입력으로 걸러져요). 반환: 입력한 글자 / 고른 항목 / 취소하면 null
 // 화살표로 항목을 고른 뒤 Enter를 누르면 고른 항목이, 그렇지 않으면 입력한 글자가 반환돼요.
 // pick: true면 항상 강조된 항목을 우선 반환해요(명령 팔레트용).
 // history: '명령 이름'을 주면 그 명령의 ★ 즐겨찾기 · 최근 입력이 목록 맨 위에 나오고, 실행한 값은 최근 기록에 쌓여요.
 //          ☆를 누르거나 ⇧Enter(고른 줄, 아무것도 안 골랐으면 입력한 글자)로 ★. 입력칸이 비어 있으면 Enter는 맨 위 줄을 실행해요.
 // 줄의 ✎ 또는 Tab: 그 줄의 글자를 실행하지 않고 입력칸에 넣어요 — 고쳐서 Enter로 실행.
+// numbers: true면 앞 아홉 줄에 번호를 달고, 숫자 키(입력칸이 비었을 때 · 숫자 키패드는 언제나)로 그 줄을 바로 골라요.
 // source(글) → [{ v, label, sub }]: 목록을 그때그때 받아 올 때 (서버 검색 등) — 고르면 그 줄의 v를 돌려줘요 (글자를 걸러 보지 않아요). '치고 고르는 창'은 모두 이 모양 하나예요
-export async function prompt(message = '입력하세요', resultItems = [], { pick = false, history = null, value: initial = '', source = null } = {}) { // value: 입력 칸에 미리 넣을 글 (고른 글자)
-  let hist = history ? await loadHistory(history) : null;
-  const build = () => [...(hist ? historyEntries(hist) : []), ...resultItems.filter((x) => !hist || !historyEntries(hist).some((e) => e.v === x)).map((v) => ({ v, kind: 'preset' }))];
-  let all = build();
-  const value = await new Promise((resolve) => {
-    if (document.querySelector('.wfx-prompt')) return resolve(null);
-    injectStyle();
-    const box = el('div', 'wfx-prompt');
-    box.dataset.pluginUi = '';
-    const input = el('input');
-    input.type = 'text';
-    input.placeholder = message;
-    input.spellcheck = false;
-    const results = el('div', 'results');
-    box.append(input, results);
-
-    let filtered = [...all], selected = 0, navigated = false, rows = [], closed = false;
-
-    const highlight = (text, q) => {
-      const i = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
-      if (i < 0) return esc(text);
-      return `${esc(text.slice(0, i))}<span class="hl">${esc(text.slice(i, i + q.length))}</span>${esc(text.slice(i + q.length))}`;
-    };
-    const mark = () => {
-      rows.forEach((r, i) => r.classList.toggle('selected', i === selected));
-      rows[selected]?.scrollIntoView({ block: 'nearest' });
-    };
-    let seq = 0;
-    const refilter = () => {
-      if (source) { // 받아 오는 목록: 고친 글로 다시 받아요 (늦게 온 옛 답은 버려요)
-        const my = ++seq;
-        Promise.resolve(source(input.value)).then((list) => { if (my !== seq || closed) return; all = filtered = (list || []).map((x) => ({ ...x, kind: 'src' })); selected = 0; paint(); }).catch(() => {});
-        return;
-      }
-      const q = input.value.toLowerCase();
-      filtered = all.filter((it) => String(it.v).toLowerCase().includes(q));
-    };
-    const toggleStar = async (v) => {
-      if (!hist || v == null || v === '') return;
-      hist = await toggleFavValue(history, v);
-      all = build(); refilter();
-      selected = Math.max(0, filtered.findIndex((it) => it.v === v));
-      paint();
-    };
-    /** 기록 한 줄 지우기 (✕ · ⇧Delete · ⌘⌫) */
-    const drop = async (v) => {
-      if (!hist) return;
-      hist = await forget(history, v);
-      all = build(); refilter();
-      selected = Math.min(selected, Math.max(0, filtered.length - 1));
-      paint(); input.focus({ preventScroll: true });
-    };
-    /** 고른 줄의 글자를 입력칸에 넣기만 해요(실행하지 않음). 커서는 끝에 */
-    const putInInput = (v) => {
-      input.value = String(v);
-      input.focus({ preventScroll: true });
-      input.setSelectionRange(input.value.length, input.value.length);
-      refilter();
-      selected = Math.max(0, filtered.findIndex((it) => String(it.v) === input.value));
-      navigated = false; // 이제 Enter는 입력칸의 글자를 실행해요
-      paint();
-    };
-    const paint = () => {
-      results.replaceChildren();
-      if (!all.length && !(source && input.value)) { results.style.display = 'none'; rows = []; return; }
-      results.style.display = 'block';
-      if (!filtered.length) {
-        results.append(el('div', 'empty-state', '맞는 항목이 없어요'));
-        rows = [];
-        return;
-      }
-      rows = filtered.map((it, i) => {
-        const row = el('div', 'result-item' + (i === selected ? ' selected' : '') + (it.kind === 'fav' ? ' fav' : ''));
-        if (hist) {
-          const star = el('button', 'wfx-star' + (it.kind === 'fav' ? ' on' : ''), it.kind === 'fav' ? '★' : '☆');
-          star.type = 'button'; star.title = it.kind === 'fav' ? '즐겨찾기에서 빼기' : '즐겨찾기';
-          star.onmousedown = (e) => e.preventDefault();
-          star.onclick = (e) => { e.stopPropagation(); toggleStar(it.v); };
-          row.append(star);
-        }
-        if (it.kind === 'src') { // 받아 온 줄: 글 + 아래 작은 글(위치 등)
-          const txt = el('span', 'txt'); txt.textContent = it.label ?? String(it.v);
-          if (it.sub) { const sub = el('span', 'sub', it.sub); txt.append(sub); }
-          row.append(txt);
-          row.onclick = () => finish(it.v);
-          row.onmouseenter = () => { selected = i; mark(); };
-          results.append(row);
-          return row;
-        }
-        const txt = el('span', 'txt'); txt.innerHTML = highlight(String(it.v), input.value); row.append(txt);
-        if (it.kind !== 'preset' && it.t) row.append(el('span', 'when', ago(it.t)));
-        if (hist && it.kind !== 'preset') row.append(delBtn(() => drop(it.v)));
-        const edit = el('button', 'wfx-edit', '✎');
-        edit.type = 'button'; edit.title = '실행하지 않고 입력칸에 넣기 (Tab)';
-        edit.onmousedown = (e) => e.preventDefault();
-        edit.onclick = (e) => { e.stopPropagation(); putInInput(it.v); };
-        row.append(edit);
-        row.onclick = () => finish(String(it.v).trim());
-        row.onmouseenter = () => { selected = i; mark(); };
-        results.append(row);
-        return row;
-      });
-    };
-    const outside = (e) => {
-      if (!box.contains(e.target) && !e.target.closest?.('#wfx-btn')) finish(null);
-    };
-    function finish(v) {
-      if (closed) return;
-      closed = true;
-      document.removeEventListener('mousedown', outside, true);
-      box.classList.remove('show');
-      box.classList.add('hide');
-      setTimeout(() => { box.remove(); resolve(v); }, 120);
-    }
-
-    input.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return; // 한글 조합 중에는 무시
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        navigated = true;
-        selected = Math.max(0, Math.min(rows.length - 1, selected + (e.key === 'ArrowDown' ? 1 : -1)));
-        mark();
-      } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault(); // 포커스가 입력칸을 벗어나지 않게
-        if (rows.length && !source) putInInput(filtered[selected].v);
-      } else if (hist && rows.length && filtered[selected]?.kind !== 'preset' && ((e.key === 'Delete' && e.shiftKey) || (e.key === 'Backspace' && (e.metaKey || e.ctrlKey) && (navigated || !input.value)))) {
-        e.preventDefault(); // ⇧Delete · ⌘⌫: 고른 기록 줄 지우기
-        drop(filtered[selected].v);
-      } else if (e.key === 'Enter' && e.shiftKey && hist) {
-        e.preventDefault();
-        toggleStar((navigated || !input.value) && rows.length ? filtered[selected].v : input.value);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        if (source) { if (rows.length) finish(filtered[selected].v); return; } // 받아 온 목록은 줄을 골라야 해요
-        finish((pick || navigated || (hist && !input.value)) && rows.length ? String(filtered[selected].v) : input.value);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        finish(null);
-      }
+let prompting = false;
+let pickedLabel = null; // 마지막으로 고른 줄의 글 (받아 온 목록이면 값과 달라요)
+/** 줄 끝 작은 단추 (★ · ✕ · ✎): 눌러도 입력 칸의 커서를 빼앗지 않고, 줄을 누른 것으로 치지 않아요 */
+const rowBtn = (label, title, fn, { show = false, cls = '' } = {}) => {
+  const b = Button(label).style('plain').size('sm').cls(`v-rowbtn ${cls}`).tooltip(title).label(title)
+    .event('mousedown', (e) => e.preventDefault()).event('click', (e) => { e.stopPropagation(); fn(); });
+  return show ? b : b.revealOnHover();
+};
+export const prompt = (...a) => through('pick', () => askPrompt(...a), { say: (v) => String(pickedLabel ?? (typeof v === 'object' ? '' : v)).slice(0, 60) });
+async function askPrompt(message = txt('app.ui.type_here'), resultItems = [], { pick = false, history = null, value: initial = '', source = null, numbers = false } = {}) { // value: 입력 칸에 미리 넣을 글 (고른 글자)
+  if (prompting) return null;
+  prompting = true; pickedLabel = null;
+  let hist = history ? await loadHistory(history).catch(() => null) : null;
+  const build = () => {
+    const h = hist ? historyEntries(hist) : [], seen = new Set(h.map((e) => hk(e.v)));
+    return [...h, ...resultItems.filter((x) => !seen.has(hk(x))).map((v) => ({ v, kind: 'preset' }))];
+  };
+  const listOf = (s) => (source ? s.got : s.all.filter((it) => String(it.v).toLowerCase().includes(s.q.toLowerCase())));
+  let seq = 0, wait = 0;
+  const fetchList = (q, set) => { // 받아 오는 목록: 고친 글로 다시 받아요 (늦게 온 옛 답은 버려요)
+    const my = ++seq;
+    Promise.resolve(source(q)).then((list) => { if (my === seq) set({ got: (list || []).map((x) => ({ ...x, kind: 'src' })), at: 0 }); }).catch(() => {});
+  };
+  try {
+    const value = await sheet({
+      size: 'palette', cls: 'v-prompt',
+      state: { q: String(initial ?? ''), at: 0, nav: false, all: build(), got: [] },
+      task: (s, set) => { if (source) fetchList(s.q, set); },
+      body: (s, set, close) => {
+        const list = listOf(s), at = Math.min(s.at, Math.max(0, list.length - 1));
+        const toggleStar = async (v) => {
+          if (!hist || v == null || v === '') return;
+          hist = await toggleFavValue(history, v);
+          const all = build();
+          set({ all, at: Math.max(0, listOf({ ...s, all }).findIndex((it) => it.v === v)) });
+        };
+        const drop = async (v) => { // 기록 한 줄 지우기 (✕ · ⇧Delete · ⌘⌫)
+          if (!hist) return;
+          hist = await forget(history, v);
+          set({ all: build() });
+        };
+        const putIn = (v) => { // 고른 줄의 글자를 입력칸에 넣기만 해요(실행하지 않음) — 이제 Enter는 입력칸의 글자를 실행해요
+          const q = String(v);
+          set({ q, nav: false, at: Math.max(0, listOf({ ...s, q }).findIndex((it) => String(it.v) === q)) });
+          requestAnimationFrame(() => { const i = document.querySelector('.v-prompt [data-f=search]'); if (i) { i.focus({ preventScroll: true }); i.setSelectionRange(q.length, q.length); } });
+        };
+        const done = (it) => { if (it.kind === 'src') pickedLabel = it.label ?? null; close(it.kind === 'src' ? it.v : String(it.v).trim()); };
+        return PickList({
+          q: s.q, placeholder: message, items: list, at, numbers,
+          onType: (q) => {
+            if (source) { set({ q }); clearTimeout(wait); wait = setTimeout(() => fetchList(q, set), 120); return; }
+            const exact = listOf({ ...s, q }).findIndex((it) => String(it.v).toLowerCase() === q.toLowerCase());
+            set({ q, at: Math.max(0, exact), nav: false });
+          },
+          onAt: (i) => set({ at: i }),
+          onPick: done,
+          onEnter: () => {
+            if (source) { if (list.length) done(list[at]); return; } // 받아 온 목록은 줄을 골라야 해요
+            close((pick || s.nav || (hist && !s.q)) && list.length ? String(list[at].v) : s.q);
+          },
+          onKey: (e, it) => {
+            const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+            if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && plain && !e.shiftKey) {
+              if (list.length) set({ nav: true, at: Math.max(0, Math.min(list.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1))) });
+              return true;
+            }
+            if (e.key === 'Tab' && plain && !e.shiftKey) { if (it && !source) putIn(it.v); return true; } // 포커스가 입력칸을 벗어나지 않게
+            if (hist && it && it.kind !== 'preset' && it.kind !== 'src' && ((e.key === 'Delete' && e.shiftKey) || (e.key === 'Backspace' && (e.metaKey || e.ctrlKey) && (s.nav || !s.q)))) { drop(it.v); return true; }
+            if (e.key === 'Enter' && e.shiftKey && hist) { toggleStar((s.nav || !s.q) && it ? it.v : s.q); return true; }
+            return false;
+          },
+          empty: txt('app.ui.no_match'),
+          row: (it) => {
+            if (it.kind === 'src') return VStack({ gap: 1 }, Text(it.label ?? String(it.v)), it.sub && Text(it.sub).font('caption').color('mute').lines(1)).grow();
+            const fav = it.kind === 'fav';
+            return [
+              hist && rowBtn(fav ? '★' : '☆', fav ? txt('app.ui.unfav') : txt('app.ui.fav_key'), () => toggleStar(it.v), { show: fav, cls: fav ? 'on' : '' }),
+              Marked(hitParts(String(it.v), s.q)).wrap().grow(),
+              it.kind !== 'preset' && it.t && Text(ago(it.t)).font('caption').color('mute'),
+              hist && it.kind !== 'preset' && rowBtn('✕', txt('app.ui.forget_key'), () => drop(it.v)),
+              rowBtn('✎', txt('app.ui.fill_input'), () => putIn(it.v)),
+            ];
+          },
+        });
+      },
     });
-    let wait = 0;
-    input.addEventListener('input', () => {
-      if (source) { clearTimeout(wait); wait = setTimeout(refilter, 120); return; }
-      refilter();
-      const q = input.value.toLowerCase();
-      const exact = filtered.findIndex((it) => String(it.v).toLowerCase() === q);
-      selected = exact !== -1 ? exact : 0;
-      navigated = false;
-      paint();
-    });
-
-    document.body.appendChild(box);
-    document.addEventListener('mousedown', outside, true);
-    if (initial) { input.value = String(initial); refilter(); selected = 0; navigated = false; } // 미리 넣은 글 (고른 글자) — 그대로 Enter면 그 글로
-    else if (source) refilter(); // 빈 칸일 때의 목록도 받아 와요
-    paint();
-    input.focus({ preventScroll: true });
-    if (initial) input.select();
-    requestAnimationFrame(() => requestAnimationFrame(() => box.classList.add('show')));
-  });
-  if (history && value != null && value !== '') remember(history, value);
-  return value;
+    if (history && value != null && value !== '') remember(history, value);
+    return value;
+  } finally { prompting = false; clearTimeout(wait); }
 }
 
 // ---- 대화상자 · 알림 ----
@@ -303,28 +210,69 @@ export function dialog(title, content, actions = [], opts = {}) {
   if (title && typeof title === 'object') return modal({ plugin: true, ...title, body: typeof title.body === 'string' ? rich(title.body) : title.body });
   return modal({ ...opts, title, body: typeof content === 'string' ? rich(content) : content, plugin: true, buttons: actions.map((a) => ({ label: a.label, cls: a.cls, primary: a.primary, danger: a.danger, ...('value' in a ? { value: a.value } : {}) })) });
 }
+const rank = (b) => (b.primary ? 0 : b.value === null ? 2 : 1);
 /** 단추 고르기 → 고른 단추의 value (value가 없으면 번호, 0부터) · 취소하면 null. labels: ['A-Z', 'Z-A'] · [{ label, value, primary }] */
-export const choose = (title, html, labels) => // 기본 단추(primary)만 진하게, 나머지는 옅게 — 앱의 고르기 창과 같은 모양
-  dialog(title, html, labels.map((l, i) => { const o = typeof l === 'object' ? { ...l, value: 'value' in l ? l.value : i } : { label: l, value: i }; return o.primary || o.danger || o.cls ? o : { ...o, cls: 'ghost' }; }));
+export const choose = (title, html, labels) => { // 기본 단추(primary)만 파랗게 맨 위에, 나머지는 옅게, 취소(value: null)는 맨 아래 조용히
+  const buttons = labels.map((l, i) => { const o = typeof l === 'object' ? { ...l, value: 'value' in l ? l.value : i } : { label: l, value: i }; return o.primary || o.danger || o.cls ? o : { ...o, cls: o.value === null ? 'quiet' : 'ghost' }; })
+    .sort((a, b) => rank(a) - rank(b));
+  return through('choice', () => dialog(title, html, buttons, { cls: 'narrow' }), { say: (v) => String(buttons.find((b) => b.value === v)?.label ?? '') });
+};
 /** 글 받기 (여러 줄) → { action: 누른 단추의 value, text } · 취소하면 null */
 export const ask = (title, value, buttons, note = '') => askText(title, value, buttons, rich(note));
 /** 지우기 · 삭제 전에 한 번 더 물어요 (취소 · 빨간 단추) → 지우면 true */
-export const confirmDelete = (title, html, verb = '지우기') =>
-  dialog({ title, body: html, buttons: [{ label: '취소', value: false, cls: 'ghost' }, { label: verb, value: true, cls: 'danger' }], focus: (d) => d.querySelector('.wfx-btn.danger') }).then((v) => v === true); // 앱의 지우기 확인처럼 Enter = 지우기
+export const confirmDelete = (title, html, verb = txt('app.ui.delete')) =>
+  through('sure', () => dialog({ title, body: html, cls: 'narrow', buttons: [{ label: verb, value: true, cls: 'danger' }, { label: txt('common.cancel'), value: false, cls: 'quiet' }], focus: (d) => d.querySelector('.wfx-btn.danger') }).then((v) => v === true), { say: () => verb, sure: true }); // 앱의 지우기 확인처럼 Enter = 지우기
 /** 빈 창 틀 → { dlg, close } — 다 직접 그릴 때 (plugin: false면 앱 창 모양 .pdf-dlg) */
 export const shell = (o = {}) => modalShell({ plugin: true, ...o });
 /** 아래쪽 알림 (앱과 같은 자리 · 모양). sec 초 · err면 빨간색 */
 export const toast = (msg, sec = 2, err = false) => coreToast(msg, sec * 1000, err);
-/** 앱이 쓰는 그림 (svg 글, 선 아이콘 · currentColor) — 플러그인도 앱과 같은 아이콘을 써요
- *  'link' 🔗 · 'bookmark' 책갈피(파일 보기의 북마크와 같은 모양 — 채우려면 CSS로 path에 fill) · 그 밖에 앱 아이콘 이름(prev · next · download · close · open …) */
-export const icon = (name) => {
-  if (name === 'link') return LINK_ICON;
-  const svg = PDF_ICON[name === 'bookmark' ? 'mark' : name] || '';
-  return svg.replace('width="16" height="16"', 'width="14" height="14"'); // 🔗와 같은 크기
-};
+/** 앱이 쓰는 그림 (svg 글, 선 아이콘 · currentColor) — 플러그인도 앱과 같은 아이콘을 써요 (icons.js). 기본 14px
+ *  'link' 🔗 · 'bookmark' 책갈피 · 그 밖에 앱 아이콘 이름(prev · next · download · close · open … · media.play) — 이름 목록은 api.icons() */
+export const icon = (name, size = 14) => appIcon(name, size);
 
 /** 칸 · 미리 보기 창 (데이터로) — 쓰는 법은 uiform.js */
-export const form = makeForm({ dialog, historyPanel, remember });
+const askForm = makeForm({ sheet, hist: { load: loadHistory, star: toggleFavValue, drop: forget, entries: historyEntries, ago, remember } });
+export const form = (spec) => through('form', () => askForm(spec), { say: (v) => sayForm(spec, v), keep: (v) => keepForm(spec, v), use: (v) => useForm(spec, v) });
+
+/** 끌어서 옮기기 (재생 막대와 같아요): 놓은 곳에서 가까운 화면 모서리로 튕기듯 붙고, 다음에도 그 모서리에 → 멈추는 함수 */
+function movable(box, skip, key) {
+  const was = key && readLocal(key);
+  if (/^[tb][lr]$/.test(was)) box.dataset.corner = was;
+  const onDown = (e) => {
+    if (e.button || e.target.closest(skip) || box.matches('.full, .split')) return; // 화면 가득 · 화면 분할은 옮기지 않아요
+    dragCorner(e, box, (c) => { box.dataset.corner = c; if (key) writeLocal(key, c); });
+  };
+  box.addEventListener('pointerdown', onDown);
+}
+/** 창을 막지 않는 작은 막대 (화면 왼쪽 아래): floating({ state, body: (상태, set, close) => 뷰 }) → { state, set, close }
+ *  떠 있어도 글을 계속 쓸 수 있고, 눌러도 글 칸의 커서를 빼앗지 않아요 — 녹음처럼 뒤에서 도는 일을 보여 줄 때
+ *  panel: true면 오른쪽 아래의 패널 — 안에 입력 칸을 둘 수 있어요 (단추만 커서를 빼앗지 않아요)
+ *  빈 곳을 끌면 놓은 곳에서 가까운 화면 모서리로 붙어요 (재생 막대와 같아요). id를 주면 그 모서리를 기억해요
+ *  layout: 처음 모양 · setLayout('float' · 'split' · 'full') → 됐는지: 떠 있기 · 화면 분할(split.js) · 화면 가득 · layout() → 지금 모양
+ *  분할 칸은 하나예요: 다른 쪽이 가져가면 떠 있기로 바뀌고 onLayout('float'), 그쪽이 내놓으면 돌아오고 onLayout('split').
+ *  keepSplit() → 참이면 칸을 뺏기지 않아요 (그때 상대의 setLayout('split')은 false) */
+export function floating({ state = {}, body, panel = false, id = '', layout = 'float', onLayout = null, keepSplit = null } = {}) {
+  const box = el('div', panel ? 'v-host ui-float panel' : 'v-host ui-float');
+  const NO_DRAG = 'button, input, textarea, select, a, .v-scroll'; // 누르거나 글을 고르는 곳
+  box.addEventListener('mousedown', (e) => { if (!panel || !e.target.closest('input, textarea, select, a, .v-scroll')) e.preventDefault(); });
+  movable(box, NO_DRAG, id && `outliner.float.corner.${id}`);
+  const unfloat = floatWindow(box); // 누르면 맨 위로 (보기 팝업과 같은 차례)
+  let now = 'float';
+  const moved = (mode) => { now = mode; onLayout?.(mode); }; // 다른 쪽이 분할 칸을 가져가거나 돌려줬어요
+  const setLayout = (mode) => {
+    if (mode === 'split' && !claimSplit(box, { leave: () => moved('float'), resume: () => moved('split'), keep: keepSplit })) return false;
+    box.classList.toggle('full', mode === 'full');
+    if (mode !== 'split') releaseSplit(box);
+    now = mode;
+    dispatchEvent(new Event('resize')); // 열려 있는 파일 보기가 바뀐 너비에 맞춰요
+    return true;
+  };
+  const close = () => { m.stop(); unfloat(); releaseSplit(box); box.remove(); };
+  document.body.append(box);
+  const m = mount(box, state, (s, set) => body(s, set, close));
+  if (layout !== 'float') setLayout(layout);
+  return { state: m.state, set: m.set, close, setLayout, layout: () => now };
+}
 
 /** 코드로 그린 창: sheet({ title, state, body: (상태, set, close) => 뷰, size: 'auto'|'wide', still, onKey: (e, 상태, set, close) => 받았으면 true }) → close(값) · Esc · 바깥 = null
  *  task(상태, set, close): 연 뒤 한 번 (불러오기) · size 'wide' 넓게 · 'full' 화면 가득 (달력처럼) · 'palette' 위쪽 찾기 창 (결과가 아래로) · 앱 창 틀(움직임 · 겹친 창 · 단축키 막기)은 그대로, 안은 view.js로 */

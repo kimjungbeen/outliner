@@ -1,9 +1,10 @@
 """Dropbox 백업 · 동기화 플러그인(dropbox) — 두 기기(서버 두 개)가 가짜 Dropbox(브라우저 요청을 가로채 흉내)를 같이 써요.
 첫 백업(전체 사본) · 바뀐 것 없음 · 처음 맞추는 기기(로그인 → Dropbox 것으로 바꾸기) · 한쪽만 바뀜(바뀐 것만 올리기 · 받기) · 양쪽 다 바뀜(3-way, 충돌은 '이 기기에서 고친 글'로) ·
-다시 받아도 중복 없음 · 첨부 주고받기 · 동시에 올리면 head.json rev로 막히고 다시 합침(올린 변경 파일은 지움) · 쌓이면 새 전체 사본으로 정리 · 덮어쓰기(reset)면 다른 기기는 다시 물어요 ·
+다시 받아도 중복 없음 · 첨부 주고받기(글이 쓰는 첨부만) · 동시에 올리면 head.json rev로 막히고 다시 합침(올린 변경 파일은 지움) · 쌓이면 새 전체 사본으로 정리 · 덮어쓰기(reset)면 다른 기기는 다시 물어요 ·
 로그인이 풀리면 연결 화면으로.
 사용: python3 tests/dropbox_test.py <앱 포트 A> <앱 포트 B>"""
 import base64, json, os, sqlite3, sys, requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -93,8 +94,8 @@ with sync_playwright() as p:
         """명령 목록에서 dropbox 실행"""
         pg.evaluate("window.__old = 1")  # 새로고침되면 사라져요
         pg.keyboard.press("Escape"); pg.locator("#tree .text").first.click()
-        pg.keyboard.press("Control+/"); pg.wait_for_selector(".cmdl-find"); pg.keyboard.type("dropbox"); pg.wait_for_timeout(250); pg.keyboard.press("Enter")
-        try: pg.wait_for_selector(".wfx-dialog [data-f='log'], .wfx-dialog [data-f='app-key']", timeout=5000)
+        pg.keyboard.press("Control+/"); pg.wait_for_selector("[data-f='cmdl'] input"); pg.keyboard.type("dropbox"); pg.wait_for_timeout(250); pg.keyboard.press("Enter")
+        try: pg.wait_for_selector(", ".join(f".wfx-dialog [data-f='{f}']" for f in ("log", "app-key", "choose", "result", "error")), timeout=5000)
         except Exception:
             if pg.evaluate("() => !window.__old"): return  # 바뀐 것만 받아 벌써 새로고침됐어요 (창을 보기도 전에)
             raise
@@ -138,7 +139,7 @@ with sync_playwright() as p:
     check("B: 처음 맞추는 기기면 어느 쪽을 쓸지 물어요", pb.locator(".wfx-dialog [data-f='choose-pull']").count() == 1)
     pb.click(".wfx-dialog [data-f='choose-pull']")
     t = after_reload(pb)
-    check("B: Dropbox 것으로 바꾸고 새로고침 뒤 알림", "Dropbox의 판으로 바꿨어요" in t, t)
+    check("B: Dropbox 것으로 바꾸고 새로고침 뒤 알림", "Dropbox의 글로 바꿨어요" in t, t)
     rb = rows(B)
     check("B: A의 항목이 와요 (B 원래는 백업으로)", "A 처음" in rb and "B 원래" not in rb and list(data_dir(B).glob("*-before-remote-*.db")), rb)
     check("B: 첨부도 받아요", any(f["name"] == fname for f in requests.get(B + "/api/attachments").json()["files"]))
@@ -154,6 +155,20 @@ with sync_playwright() as p:
     k = len(fake["downloads"]); run(pb); t = after_reload(pb)
     downs = [d for d in fake["downloads"][k:] if not d.startswith("rev:") and d != "/head.json"]
     check("B: 다른 기기에서 바뀐 것만 받아요 (전체 사본은 받지 않아요)", "받았어요" in t and "A 고침" in rows(B) and downs == [ups[0]], (t, downs, rows(B)))
+
+    # 3-1) 안 쓰는 첨부는 올리지도 받지도 않아요 — 쓰는 첨부는 바뀐 것만 받을 때도 와요
+    lone = requests.post(A + "/api/upload", files={"file": ("혼자.dat", os.urandom(64))}).json()["url"].rsplit("/", 1)[1]  # 어느 항목도 안 써요
+    used = requests.post(A + "/api/upload", files={"file": ("씀.dat", os.urandom(64))}).json()
+    add(A, used["markdown"])
+    orphan = "f" * 24 + ".bin"; put_file(f"/files/{orphan}", os.urandom(64))  # 다른 기기가 올렸다 지운 첨부 (Dropbox에만 남음)
+    run(pa); t = finish(pa)
+    used_name = used["url"].rsplit("/", 1)[1]
+    check("A: 안 쓰는 첨부는 올리지 않아요 · 쓰는 첨부는 올려요", f"/files/{lone}" not in store and f"/files/{used_name}" in store and "첨부 1개 올림" in t, (t, sorted(p for p in store if p.startswith("/files/"))))
+    check("A: Dropbox의 안 쓰는 첨부는 받지 않아요", orphan not in {f["name"] for f in requests.get(A + "/api/attachments").json()["files"]}, t)
+    k = len(fake["downloads"]); run(pb); t = after_reload(pb)
+    names_b = {f["name"] for f in requests.get(B + "/api/attachments").json()["files"]}
+    check("B: 받은 판이 쓰는 첨부만 받아요 (안 쓰는 첨부는 안 받아요)", used_name in names_b and orphan not in names_b and f"/files/{orphan}" not in fake["downloads"][k:] and "첨부 1개 받음" in t, (t, names_b))
+    del store[f"/files/{orphan}"]
 
     # 4) 양쪽 다 바뀜: 새 항목 + 같은 항목을 다르게 고침
     add(A, "A 새 항목"); edit(A, nid_a, "충돌 A")

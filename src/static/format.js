@@ -1,10 +1,13 @@
 // 글자 서식 (앱 바탕): 고른 글자를 마크다운 기호로 감싸기 · 풀기 · 제목 단계 · 형광펜, 그리고 글자를 고르면 뜨는 글자 메뉴(자리만 — 단추는 명령이 채워요)
 // 플러그인은 이걸 직접 쓰지 않고 api.text로만 (api.js)
-import { caretOffset, composing, textPoint, undo } from './app.js';
+import { undo } from './data.js';
+import { anchor } from './popover.js';
+import { caretOffset, composing, textPoint } from './caret.js';
 import { mk } from './base.js';
-import { hlHex } from './lib.js';
+import { hlHex } from './markdown.js';
 import { View, build } from './view/view.js';
 import { fmtCombo, inTextBar, isModKey, keyOfCommand, paletteCommands, paletteOpen, runCommandNow } from './commands.js';
+import { txt } from './text.js';
 
 // ---- 글자 서식 바탕 (굵게 · 기울임 · 형광펜 · 제목 …의 단축키와 글자 메뉴 단추는 플러그인 — plugins/bold.js 등이 api.text로 해요) ----
 // 고른 글자를 기호로 감싸요 · 이미 감싸져 있으면 풀어요 · 안 고르면 기호 한 쌍 사이에 커서. 형광펜은 =={헥스}글자==
@@ -85,6 +88,19 @@ function mdWrapped(t, start, end, mk) {
   const L = mk.length;
   return start >= L && t.slice(start - L, start) === mk && t.slice(end, end + L) === mk;
 }
+/** 글자를 고른 채 여는 기호를 치면 고른 글자의 앞뒤를 한 쌍으로 감싸요 — ( → (글자) · * → *글자* (한 번 더 치면 **글자**). 고른 글자는 그대로 골라진 채 */
+const PAIRS = { '(': ')', '[': ']', '{': '}', '<': '>', '"': '"', "'": "'", '`': '`', '*': '*', '=': '=', '_': '_', '~': '~', '“': '”', '‘': '’', '「': '」', '『': '』' };
+document.addEventListener('keydown', (e) => {
+  const close = PAIRS[e.key];
+  if (!close || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || composing || e.defaultPrevented) return;
+  const el = e.target?.closest?.('#tree .text, #title');
+  const o = el && selOffsets(el);
+  if (!o || o.start === o.end) return;
+  e.preventDefault(); e.stopPropagation();
+  const picked = el.textContent.slice(o.start, o.end);
+  put(e.key + picked + close);
+  selectOffsets(el, o.start + e.key.length, o.end + e.key.length);
+}, true);
 /** 이 줄의 제목 단계 (# 개수, 없으면 0) */
 const headingOf = (el) => /^(#{1,6})\s+/.exec(el.textContent)?.[1].length ?? 0;
 /** 제목 단계 바꾸기: 줄 앞의 '# ' · '## ' · '### '을 붙이거나 바꾸고, 같은 단계면 떼요. 커서 · 고른 글자는 그대로 */
@@ -136,7 +152,7 @@ const fmtBar = (() => {
       mode, el, color, key: mode === 'hl' ? `${el.dataset.id ?? el.id}:hl${target?.a}` : `${el.dataset.id ?? el.id}:${o?.start}-${o?.end}`,
       wrapped: (mk) => !!o && mdWrapped(t, o.start, o.end, mk),
       level: () => headingOf(el), // 제목(들어와 있는 항목) 칸도 다른 항목과 같아요
-      redraw: () => { drawn = ''; render(mode, color); place(lastRect); },
+      redraw: () => { if (!el) return; drawn = ''; render(mode, color); place(lastRect); },
       picked: () => (mode === 'hl' ? target?.inner ?? '' : getSelection().toString()), // 고른 글자 (칠한 곳을 눌렀으면 그 형광펜 안의 글자)
     };
   }
@@ -156,7 +172,7 @@ const fmtBar = (() => {
       if (!nodes) {
         const text = spec.label ?? c.name;
         const b = mk('button', [...text].length > 3 ? 'fmt-btn txt' : 'fmt-btn'); b.type = 'button'; b.textContent = text; // 긴 글은 한 줄로 늘어나는 단추
-        const k = keyOfCommand(c.name), name = spec.title || c.label || c.name;
+        const k = keyOfCommand(c.name), name = spec.title || c.title || c.label || c.name;
         b.title = k ? `${name} (${fmtCombo(k)})` : name; b.setAttribute('aria-label', name);
         if (spec.style) b.style.cssText = spec.style;
         try { b.classList.toggle('on', !!spec.active?.(ctx)); } catch { /* 무시 */ }
@@ -175,7 +191,7 @@ const fmtBar = (() => {
     bar = mk('div', 'fmt-bar');
     bar.hidden = true;
     bar.setAttribute('role', 'toolbar');
-    bar.setAttribute('aria-label', '글자 메뉴');
+    bar.setAttribute('aria-label', txt('app.format.text_menu'));
     bar.addEventListener('mousedown', (e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }); // 눌러도 글자 선택이 풀리지 않게 (색 고르기는 예외)
     document.body.append(bar);
   }
@@ -184,12 +200,7 @@ const fmtBar = (() => {
     if (!rect || !bar.firstChild) return;
     lastRect = rect;
     bar.hidden = false;
-    bar.style.left = '0px'; // 지난 자리에서 재면 오른쪽 끝에 걸려 줄이 바뀌어요 — 왼쪽 끝에서 재요
-    const w = bar.offsetWidth, h = bar.offsetHeight;
-    const x = Math.min(innerWidth - w - 8, Math.max(8, rect.left + rect.width / 2 - w / 2));
-    const above = rect.top - h - 8 >= 8;
-    bar.classList.toggle('below', !above);
-    bar.style.left = `${x}px`; bar.style.top = `${above ? rect.top - h - 8 : rect.bottom + 8}px`;
+    bar.classList.toggle('below', anchor(bar, rect, { side: 'above', gap: 8 }) === 'below'); // 붙는 칸과 같은 자리 잡기 (popover.js)
   }
   function update() {
     const s = getSelection();
@@ -242,4 +253,4 @@ const fmtBar = (() => {
   return { update: later, hide, textEl, hlTarget, clearTarget: () => { target = null; drawn = ''; } };
 })();
 
-export { applyHeading, applyMd, blockBrowserFmt, fmtBar, headingOf, hlSet, mdWrapped, selOffsets };
+export { applyHeading, applyMd, blockBrowserFmt, fmtBar, headingOf, hlSet, mdWrapped, selOffsets, selectOffsets };

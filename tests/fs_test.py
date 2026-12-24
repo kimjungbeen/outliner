@@ -2,6 +2,7 @@
 사용: python3 tests/fs_test.py <앱 포트>"""
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 BASE = f"http://127.0.0.1:{sys.argv[1]}"
@@ -37,12 +38,12 @@ with sync_playwright() as p:
     page.goto(BASE); page.wait_for_selector("#tree .text")
     page.locator("#tree .text").first.click()
     page.keyboard.press("Control+/")  # ⌘/ 명령 목록
-    page.wait_for_selector(".cmdl-find")
+    page.wait_for_selector(".cmdl-dlg [data-f=search]")
     page.keyboard.type("verse"); page.wait_for_timeout(150); page.keyboard.press("Enter")
-    page.wait_for_selector(".wfx-prompt.show input, .wfx-prompt.show textarea")
+    page.wait_for_selector(".v-prompt [data-f=search]")
     page.keyboard.type("창 1:3"); page.keyboard.press("Enter")
     page.wait_for_timeout(800)
-    check("물음은 한 번뿐 (위치 묻지 않음)", not page.is_visible(".wfx-prompt"))
+    check("물음은 한 번뿐 (위치 묻지 않음)", not page.is_visible(".v-prompt"))
     found = set(page.eval_on_selector_all("#tree .row.found", "rs => rs.map(r => +r.dataset.id)"))
     check("괄호 유무·위치 상관없이 찾음", found == want, f"{sorted(found)} vs {sorted(want)}")
     check("다른 장·시각·일반 낱말은 안 찾음", not (found & nope))

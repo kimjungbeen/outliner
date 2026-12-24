@@ -11,31 +11,32 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <nav id="menubar" data-t-attr="aria-label:app.menu"></nav><!-- 명령 목록(⌘/) 단추 + ⌘/ 명령 목록에서 '메뉴'를 켠 명령들의 단추 -->
   <main>
-    <nav id="crumbs" aria-label="경로"></nav>
+    <nav id="crumbs" data-t-attr="aria-label:app.crumbs"></nav>
     <h1 id="title"></h1>
     <div id="titleatt"></div>
     <div id="tree"></div>
-    <button id="add" type="button" hidden>+ 항목 추가</button>
-    <input id="importfile" type="file" multiple hidden accept="image/*,video/*,audio/*,application/pdf,.pdf,.mp4,.webm,.mov,.m4v,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.weba,.json,.html,.htm,.md,.markdown,.txt,.db,.sqlite,.sqlite3,.zip">
+    <button id="add" type="button" hidden data-t-attr="title:app.add;aria-label:app.add"></button>
+    <input id="importfile" type="file" multiple hidden accept="image/*,.heic,.heif,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.dng,.raf,.orf,.rw2,.rwl,.pef,.srw,.x3f,.3fr,.fff,.iiq,.mos,.mrw,.kdc,.dcr,.erf,video/*,audio/*,application/pdf,.pdf,.mp4,.webm,.mov,.m4v,.mp3,.wav,.m4a,.aac,.ogg,.oga,.opus,.flac,.weba,.json,.html,.htm,.md,.markdown,.txt,.db,.sqlite,.sqlite3,.zip">
     <div id="hlbar" hidden role="status">
-      <button id="hl-prev" type="button" aria-label="이전 찾은 항목">▲</button>
+      <button id="hl-prev" type="button" data-t-attr="aria-label:app.highlight.prev">▲</button>
       <span id="hlcount"></span>
-      <button id="hl-next" type="button" aria-label="다음 찾은 항목">▼</button>
-      <button id="hl-off" type="button" aria-label="강조 끄기">✕</button>
+      <button id="hl-next" type="button" data-t-attr="aria-label:app.highlight.next">▼</button>
+      <button id="hl-off" type="button" data-t-attr="aria-label:app.highlight.off">✕</button>
     </div>
     <div id="selbar" hidden>
       <span id="selcount"></span>
-      <button id="sel-copy" type="button">복사</button>
+      <button id="sel-copy" type="button" data-t-attr="title:app.selection.copy;aria-label:app.selection.copy"></button>
       <span id="sel-cmds"></span><!-- 명령(플러그인)이 스스로 올리는 단추들 — addPaletteCommands의 selection -->
-      <button id="sel-del" type="button" title="선택한 항목 지우기 (Backspace)">지우기</button>
-      <button id="sel-clear" type="button">해제</button>
+      <button id="sel-del" type="button" data-t-attr="title:app.selection.delete_title;aria-label:app.selection.delete"></button>
+      <button id="sel-clear" type="button" data-t-attr="title:app.selection.clear;aria-label:app.selection.clear"></button>
     </div>
-    <nav id="mbar" aria-label="모바일 보조 키" hidden>
+    <nav id="mbar" data-t-attr="aria-label:app.mobile_keys" hidden>
       <div class="mbar-keys"></div>
     </nav>
   </main>
   <div id="toast" role="status" hidden></div>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/main.js"></script>
 </body>
 </html>

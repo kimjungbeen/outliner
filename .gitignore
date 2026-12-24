@@ -1,0 +1,21 @@
+# 내 글 · 첨부 · 비밀 칸(API 키) — 절대 올리지 않아요
+/data/
+/Outliner/
+*.db
+*.db-*
+secrets.json
+.env
+.env.*
+
+# 만들어지는 것
+dist/
+build/
+*.egg-info/
+*.whl
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+.DS_Store

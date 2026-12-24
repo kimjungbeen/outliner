@@ -4,6 +4,7 @@ import io
 import sys
 import zipfile
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 BASE, OTHER = (f"http://127.0.0.1:{p}" for p in sys.argv[1:3])
@@ -105,43 +106,45 @@ with sync_playwright() as p:
     # ---- ⌘. 줌인 · ⌘, 줌아웃 ----
     cursor("A")
     page.keyboard.press("Control+."); page.wait_for_timeout(600)
-    check("⌘.: 커서 항목 안으로 줌인", page.evaluate("location.hash") == f"#{A}" and page.inner_text("#title") == "A", page.evaluate("location.hash"))
+    check("⌘.: 커서 항목 안으로 줌인", page.evaluate("location.hash.split('/')[0]") == f"#{A}" and page.inner_text("#title") == "A", page.evaluate("location.hash.split('/')[0]"))
     page.locator("#tree .text").first.click()
     page.keyboard.press("Control+,"); page.wait_for_timeout(600)
-    check("⌘,: 줌아웃", page.evaluate("location.hash") == f"#{root}", page.evaluate("location.hash"))
+    check("⌘,: 줌아웃", page.evaluate("location.hash.split('/')[0]") == f"#{root}", page.evaluate("location.hash.split('/')[0]"))
     check("줌아웃하면 나온 항목에 커서", page.evaluate("document.activeElement.textContent") == "A")
 
     # ---- ⌘⇧,↓: 앞뒤 형제 항목 안으로 ----
     page.keyboard.press("Control+Shift+."); page.wait_for_timeout(600)
-    check("⌘⇧.: 다음 형제 안으로", page.evaluate("location.hash") == f"#{sib_next}", page.evaluate("location.hash"))
+    check("⌘⇧.: 다음 형제 안으로", page.evaluate("location.hash.split('/')[0]") == f"#{sib_next}", page.evaluate("location.hash.split('/')[0]"))
     page.keyboard.press("Control+Shift+,"); page.wait_for_timeout(600)
     page.keyboard.press("Control+Shift+,"); page.wait_for_timeout(600)
-    check("⌘⇧, 두 번: 앞 형제 안으로", page.evaluate("location.hash") == f"#{sib_prev}", page.evaluate("location.hash"))
+    check("⌘⇧, 두 번: 앞 형제 안으로", page.evaluate("location.hash.split('/')[0]") == f"#{sib_prev}", page.evaluate("location.hash.split('/')[0]"))
 
     # ---- ⌘/ 명령 목록: 이름을 치고 Enter → 그 명령 (home: 기본 단축키 없음) ----
     page.goto(f"{BASE}/#{root}"); page.wait_for_selector("#tree .text")
     cursor("A")
-    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-find")
+    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-dlg [data-f=search]")
     page.keyboard.type("home"); page.wait_for_timeout(200)
     check("⌘/ 명령 목록: 이름이 똑같은 명령이 맨 위", page.inner_text(".cmdl-row.on .cmdl-name") == "home", page.inner_text(".cmdl-row.on"))
     page.keyboard.press("Enter"); page.wait_for_timeout(600)
-    check("Enter → home 실행 (홈으로)", page.evaluate("location.hash") in ("", "#"), page.evaluate("location.hash"))
+    check("Enter → home 실행 (홈으로)", page.evaluate("location.hash.split('/')[0]") in ("", "#"), page.evaluate("location.hash.split('/')[0]"))
     check("명령 목록 창이 닫힘", page.locator(".cmdl-dlg").count() == 0)
 
     # 기본 단축키: ⌃+알파벳 하나(Linux · Windows Alt+알파벳)뿐, Mac 글 칸의 ⌃ 키 · 브라우저 Alt+D E F와 겹치지 않아요
     page.goto(f"{BASE}/#{root}"); page.wait_for_selector("#tree .text")
-    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-find")
-    rows = page.evaluate("[...document.querySelectorAll('.cmdl-row')].map(e => [e.querySelector('.cmdl-name').textContent, e.querySelector('.cmdl-kbd').classList.contains('none') ? '' : e.querySelector('.cmdl-kbd').textContent])")
+    page.keyboard.press("Control+/"); page.wait_for_selector(".cmdl-dlg [data-f=search]")
+    rows = page.evaluate("[...document.querySelectorAll('.cmdl-row')].map(e => [e.querySelector('.cmdl-name').textContent, e.querySelector('.cmdl-chip.key')?.textContent ?? ''])")
     keyed = {n: k for n, k in rows if k}
-    check("기본 단축키는 모두 Alt+알파벳 하나", all(len(k) == 5 and k.startswith("Alt+") and k[-1].isalpha() for k in keyed.values()), str(keyed))
+    check("누구나 아는 키: jump Ctrl+K · find Ctrl+F · bold Ctrl+B · todo Ctrl+↵", [keyed.pop(n, "") for n in ("jump", "find", "bold", "todo")] == ["Ctrl+K", "Ctrl+F", "Ctrl+B", "Ctrl+↵"], str(keyed))
+    check("그 밖의 기본 단축키는 모두 Alt+알파벳 하나", all(len(k) == 5 and k.startswith("Alt+") and k[-1].isalpha() for k in keyed.values()), str(keyed))
     check("Mac 글 칸 ⌃ 키 · Alt+D E F와 안 겹침", not set(k[-1] for k in keyed.values()) & set("ABDEFHKLNOPTVWY"), str(keyed))
     check("기본 단축키끼리 겹치지 않음", len(keyed) == len(set(keyed.values())), str(keyed))
-    check("기본 단축키: collapse ⌃C · export ⌃X · replace ⌃G", keyed.get("collapse") == "Alt+C" and keyed.get("export") == "Alt+X" and keyed.get("replace") == "Alt+G", str(keyed))
-    check("jump · find · bold · home은 기본 단축키 없음", not {"jump", "find", "bold", "home"} & set(keyed), str(keyed))
-    check("앱 자체 키도 목록 아래에 (⌘/ · ⌘.)", "명령 목록 (이 창)" in page.inner_text(".cmdl-list"))
+    check("기본 단축키: export ⌃X · each(찾아 바꾸기) ⌃G", keyed.get("export") == "Alt+X" and keyed.get("each") == "Alt+G", str(keyed))
+    check("home은 기본 단축키 없음", "home" not in keyed, str(keyed))
+    check("앱 자체 키도 목록 아래에 (⌘/ · ⌘.)", "명령 목록 (이 창)" in page.inner_text(".cmdl-dlg [data-f=list]"))
     page.keyboard.press("Escape")
 
     # ---- 전체 백업 ZIP ----
+    had = sum(n.startswith("files/") for n in zipfile.ZipFile(io.BytesIO(requests.get(BASE + "/api/export/all").content)).namelist())  # 시작하기 영상들
     up = requests.post(BASE + "/api/upload", files={"file": ("사진.png", b"\x89PNG\r\n\x1a\n" + b"x" * 100)}).json()
     add(root, "첨부 " + up["markdown"])
     z = requests.get(BASE + "/api/export/all")
@@ -149,7 +152,7 @@ with sync_playwright() as p:
     names = zf.namelist()
     check("전체 백업: outliner.db + files/ + manifest", "outliner.db" in names and f"files/{up['url'].split('/')[-1]}" in names and "manifest.json" in names, str(names))
     pre = requests.post(OTHER + "/api/import/db", files={"file": ("full.zip", z.content)}, data={"mode": "check"}).json()
-    check("다른 기기 미리보기: 첨부 개수, 아직 안 넣음", pre.get("files") == 1 and "files_added" not in pre and requests.get(OTHER + up["url"]).status_code == 404, str(pre))
+    check("다른 기기 미리보기: 첨부 개수, 아직 안 넣음", pre.get("files") == had + 1 and "files_added" not in pre and requests.get(OTHER + up["url"]).status_code == 404, str(pre))
     r = requests.post(OTHER + "/api/import/db", files={"file": ("full.zip", z.content)}, data={"mode": "replace"}).json()
     check("다른 기기 통째로 바꾸기: 첨부도 들어옴", r.get("files_added") == 1 and requests.get(OTHER + up["url"]).status_code == 200, str(r))
     check("다른 기기 내용 같음", requests.get(OTHER + "/api/export?format=txt").text == requests.get(BASE + "/api/export?format=txt").text)
@@ -169,7 +172,7 @@ with sync_playwright() as p:
     page.set_input_files("#importfile", files=[{"name": "full.zip", "mimeType": "application/zip", "buffer": z.content}])
     page.wait_for_selector(".pdf-dlg")
     dlg = page.inner_text(".pdf-dlg")
-    check("ZIP 가져오기 창: 제목·첨부 안내", "전체 백업 가져오기" in dlg and "첨부 파일 1개" in dlg, dlg)
+    check("ZIP 가져오기 창: 제목·첨부 안내", "전체 백업 가져오기" in dlg and f"첨부 파일 {had + 1}개" in dlg, dlg)
     page.keyboard.press("Escape")
     # ---- Mac: 명령 단축키는 ⌃(Control)+알파벳, ⌘는 앱 기본 단축키 ----
     mctx = br.new_context(viewport={"width": 1100, "height": 850})
@@ -177,17 +180,17 @@ with sync_playwright() as p:
     mac = mctx.new_page(); mac.on("pageerror", lambda e: errors.append(str(e)))
     mac.goto(f"{BASE}/#{root}"); mac.wait_for_selector("#tree .text")
     mac.locator("#tree .text", has_text="A").first.click(); mac.keyboard.press("End")
-    mac.keyboard.press("Meta+/"); mac.wait_for_selector(".cmdl-find")
-    mac.keyboard.type("collapse"); mac.wait_for_timeout(200)
-    check("Mac 명령 목록: 명령 단축키는 ⌃ (collapse = ⌃C)", "⌃C" in mac.inner_text(".cmdl-row.on"), mac.inner_text(".cmdl-row.on"))
-    mac.keyboard.press("Escape"); mac.wait_for_timeout(200)
+    mac.keyboard.press("Meta+/"); mac.wait_for_selector(".cmdl-dlg [data-f=search]")
+    mac.keyboard.type("each"); mac.wait_for_timeout(200)
+    check("Mac 명령 목록: 명령 단축키는 ⌃ (each = ⌃G)", "⌃G" in mac.inner_text(".cmdl-row.on"), mac.inner_text(".cmdl-row.on"))
+    mac.keyboard.press("Escape"); mac.keyboard.press("Escape"); mac.wait_for_timeout(200)  # 첫 Esc는 찾는 글을 지워요
     mac.locator("#tree .text", has_text="A").first.click(); mac.keyboard.press("Meta+."); mac.wait_for_timeout(700)
-    check("Mac ⌘. → 줌인", mac.evaluate("location.hash") == f"#{A}", mac.evaluate("location.hash"))
+    check("Mac ⌘. → 줌인", mac.evaluate("location.hash.split('/')[0]") == f"#{A}", mac.evaluate("location.hash.split('/')[0]"))
     mac.locator("#tree .text").first.click(); mac.keyboard.press("Control+a"); mac.wait_for_timeout(300)
-    check("Mac ⌃A는 명령이 아님 (글 칸의 줄 앞으로)", mac.evaluate("location.hash") == f"#{A}" and not mac.locator(".wfx-dialog, .cmdl-dlg").count(), mac.evaluate("location.hash"))
+    check("Mac ⌃A는 명령이 아님 (글 칸의 줄 앞으로)", mac.evaluate("location.hash.split('/')[0]") == f"#{A}" and not mac.locator(".wfx-dialog, .cmdl-dlg").count(), mac.evaluate("location.hash.split('/')[0]"))
     mac.goto(f"{BASE}/#{root}"); mac.wait_for_selector("#tree .text")
     mac.locator("#tree .text", has_text="A").first.click(); mac.keyboard.press("Alt+h"); mac.wait_for_timeout(500)
-    check("Mac ⌥H는 명령이 아님 (그대로)", mac.evaluate("location.hash") == f"#{root}")
+    check("Mac ⌥H는 명령이 아님 (그대로)", mac.evaluate("location.hash.split('/')[0]") == f"#{root}")
     mctx.close()
     check("콘솔 오류 없음", not errors, str(errors))
     br.close()

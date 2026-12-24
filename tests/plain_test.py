@@ -2,6 +2,7 @@
 사용: python3 tests/plain_test.py <앱 포트>"""
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 BASE = f"http://127.0.0.1:{sys.argv[1]}"
@@ -39,9 +40,9 @@ with sync_playwright() as p:
     page = br.new_page(viewport={"width": 1000, "height": 800})
     errors = []; page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(BASE); page.wait_for_selector("#tree .text")
-    page.click(f'#tree .text[data-id="{a}"]'); page.click(f'#tree .text[data-id="{a}"]', modifiers=["ControlOrMeta"])  # 그 항목만 고르기
+    page.click(f'#tree .text[data-id="{a}"]'); page.click(f'#tree .text[data-id="{a}"]', modifiers=["ControlOrMeta"], position={"x": 3, "y": 8})  # 그 항목만 고르기 (링크 위를 ⌘+누르면 링크가 열려요)
     page.keyboard.press("Control+/")  # ⌘/ 명령 목록
-    page.wait_for_selector(".cmdl-find"); page.keyboard.type("plain"); page.wait_for_timeout(150)
+    page.wait_for_selector(".cmdl-dlg [data-f=search]"); page.keyboard.type("plain"); page.wait_for_timeout(150)
     names = page.eval_on_selector_all(".cmdl-row .cmdl-name", "els => els.map(e => e.textContent)")
     check("명령 목록에 plain", names[:1] == ["plain"], str(names[:3]))
     page.keyboard.press("Enter"); apply_in_dialog("fold")
@@ -52,7 +53,7 @@ with sync_playwright() as p:
     # 화면 전부
     page.locator("#tree .text").first.click()
     page.keyboard.press("Control+/")  # ⌘/ 명령 목록
-    page.wait_for_selector(".cmdl-find"); page.keyboard.type("plain"); page.wait_for_timeout(150); page.keyboard.press("Enter")
+    page.wait_for_selector(".cmdl-dlg [data-f=search]"); page.keyboard.type("plain"); page.wait_for_timeout(150); page.keyboard.press("Enter")
     check("고른 방법(하위로 접기)을 기억", apply_in_dialog(None) is not None)
     o = outline()
     want = ["참고 위키 문서 를 보세요", "\t" + W,
@@ -64,7 +65,7 @@ with sync_playwright() as p:
     check("원래 자식은 계속 보임", page.locator('#tree .text:text-is("원래 자식")').count() == 1)
     page.locator("#tree .text").first.click()
     page.keyboard.press("Control+/")  # ⌘/ 명령 목록
-    page.wait_for_selector(".cmdl-find"); page.keyboard.type("plain"); page.wait_for_timeout(150); page.keyboard.press("Enter")
+    page.wait_for_selector(".cmdl-dlg [data-f=search]"); page.keyboard.type("plain"); page.wait_for_timeout(150); page.keyboard.press("Enter")
     page.wait_for_selector(".wfx-dialog [data-f=pv]")
     check("두 번째는 바꿀 게 없어요 (바꾸기 단추 꺼짐)", "바꿀 서식이 없어요" in page.inner_text(".wfx-dialog [data-f=pv]") and page.is_disabled(".wfx-dialog [data-f=go]"))
     page.keyboard.press("Escape"); page.wait_for_timeout(200)

@@ -2,6 +2,7 @@
 import sys
 import time
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 B = f"http://127.0.0.1:{sys.argv[1]}"

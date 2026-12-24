@@ -1,10 +1,12 @@
 // 모바일(터치) 도구 막대: 키보드 단축키를 그대로 흉내 내서 보내요 → 동작이 키보드와 항상 같아요. app.js가 initMobile()을 불러요
-import { caretOffset, setCaret } from './app.js';
-import { $, http, mk, toast } from './base.js';
-import { isModKey, paletteCommands, paletteOpen } from './commands.js';
+import { caretOffset, setCaret } from './caret.js';
+import { $, drag, http, mk, state } from './base.js';
+import { selectRange, toggleSel } from './select.js';
+import { isModKey, paletteOpen } from './commands.js';
+import { txt } from './text.js';
 
 /** 모바일 보조 키 배치 (api.mobile) — 터치 화면이 아니면 바꿔도 보이지 않아요 */
-const mobileCfg = { get: () => null, keyNames: () => [], set: () => '터치 화면에서만 보조 키가 있어요' };
+const mobileCfg = { get: () => null, keyNames: () => [], set: () => txt('app.mobile.touch_only') };
 
 function initMobile() {
   const mbar = $('#mbar');
@@ -17,7 +19,7 @@ function initMobile() {
     // 단축키를 보낼 때는 원래 커서가 있던 항목(saved)으로 커서를 돌려놓고 거기에 보내요.
     const catcher = document.createElement('input');
     Object.assign(catcher, { type: 'password', id: 'modcatch', autocomplete: 'off', spellcheck: false, tabIndex: -1 });
-    catcher.setAttribute('autocorrect', 'off'); catcher.setAttribute('autocapitalize', 'off'); catcher.setAttribute('aria-label', '단축키 입력');
+    catcher.setAttribute('autocorrect', 'off'); catcher.setAttribute('autocapitalize', 'off'); catcher.setAttribute('aria-label', txt('app.mobile.shortcut_input'));
     mbar.append(catcher);
     let saved = null; // { id: 항목 번호 | 'title', pos }
     const savedEl = () => (saved?.id === 'title' ? $('#title') : saved ? document.querySelector(`#tree .text[data-id="${saved.id}"]`) : null);
@@ -75,21 +77,21 @@ function initMobile() {
       if (free && editing() && sel.modify && !mods.meta && !mods.ctrl && !mods.alt) sel.modify(mods.shift ? 'extend' : 'move', dir, unit);
     };
     const KEYS = {
-      ESC: { g: 'esc', word: 1, run: () => press({ key: 'Escape', code: 'Escape', ...modInit() }), label: 'Esc' },
-      TAB: { g: 'tab', word: 1, run: () => press({ key: 'Tab', code: 'Tab', ...modInit() }), label: 'Tab (들여쓰기)' },
-      CMD: { g: 'cmd', word: 1, mod: 'meta', label: 'Cmd(⌘) 누른 채로' },
-      CTRL: { g: 'ctrl', word: 1, mod: 'ctrl', label: 'Ctrl(⌃) 누른 채로' },
-      OPT: { g: 'opt', word: 1, mod: 'alt', label: 'Option(⌥) · Alt 누른 채로' },
-      SHIFT: { g: 'shift', word: 1, mod: 'shift', label: 'Shift(⇧) 누른 채로' },
-      UP: { g: '↑', run: navKey('ArrowUp', 'backward', 'line'), label: '위' },
-      DOWN: { g: '↓', run: navKey('ArrowDown', 'forward', 'line'), label: '아래' },
-      LEFT: { g: '←', run: navKey('ArrowLeft', 'backward', 'character'), label: '왼쪽' },
-      RIGHT: { g: '→', run: navKey('ArrowRight', 'forward', 'character'), label: '오른쪽' },
-      HOME: { g: 'home', word: 1, run: navKey('Home', 'backward', 'lineboundary'), label: '줄 처음' },
-      END: { g: 'end', word: 1, run: navKey('End', 'forward', 'lineboundary'), label: '줄 끝' },
-      PGUP: { g: 'pgup', word: 1, run: () => scrollBy({ top: -innerHeight * 0.8, behavior: 'smooth' }), label: '한 화면 위로' },
-      PGDN: { g: 'pgdn', word: 1, run: () => scrollBy({ top: innerHeight * 0.8, behavior: 'smooth' }), label: '한 화면 아래로' },
-      DEL: { g: '⌦', run: () => { if (press({ key: 'Delete', code: 'Delete', ...modInit() }) && editing()) document.execCommand('forwardDelete'); }, label: '뒤 글자 지우기' },
+      ESC: { g: txt('app.mobile.cap_esc'), word: true, run: () => press({ key: 'Escape', code: 'Escape', ...modInit() }), label: 'Esc' },
+      TAB: { g: txt('app.mobile.cap_tab'), word: true, run: () => press({ key: 'Tab', code: 'Tab', ...modInit() }), label: txt('app.mobile.key_tab') },
+      CMD: { g: txt('app.mobile.cap_cmd'), word: true, mod: 'meta', label: txt('app.mobile.key_cmd') },
+      CTRL: { g: txt('app.mobile.cap_ctrl'), word: true, mod: 'ctrl', label: txt('app.mobile.key_ctrl') },
+      OPT: { g: txt('app.mobile.cap_opt'), word: true, mod: 'alt', label: txt('app.mobile.key_alt') },
+      SHIFT: { g: txt('app.mobile.cap_shift'), word: true, mod: 'shift', label: txt('app.mobile.key_shift') },
+      UP: { g: txt('app.mobile.cap_up'), word: true, run: navKey('ArrowUp', 'backward', 'line'), label: txt('app.mobile.key_up') },
+      DOWN: { g: txt('app.mobile.cap_down'), word: true, run: navKey('ArrowDown', 'forward', 'line'), label: txt('app.mobile.key_down') },
+      LEFT: { g: txt('app.mobile.cap_left'), word: true, run: navKey('ArrowLeft', 'backward', 'character'), label: txt('app.mobile.key_left') },
+      RIGHT: { g: txt('app.mobile.cap_right'), word: true, run: navKey('ArrowRight', 'forward', 'character'), label: txt('app.mobile.key_right') },
+      HOME: { g: txt('app.mobile.cap_home'), word: true, run: navKey('Home', 'backward', 'lineboundary'), label: txt('app.mobile.key_home') },
+      END: { g: txt('app.mobile.cap_end'), word: true, run: navKey('End', 'forward', 'lineboundary'), label: txt('app.mobile.key_end') },
+      PGUP: { g: txt('app.mobile.cap_pgup'), word: true, run: () => scrollBy({ top: -innerHeight * 0.8, behavior: 'smooth' }), label: txt('app.mobile.key_pgup') },
+      PGDN: { g: txt('app.mobile.cap_pgdn'), word: true, run: () => scrollBy({ top: innerHeight * 0.8, behavior: 'smooth' }), label: txt('app.mobile.key_pgdn') },
+      DEL: { g: txt('app.mobile.cap_del'), word: true, run: () => { if (press({ key: 'Delete', code: 'Delete', ...modInit() }) && editing()) document.execCommand('forwardDelete'); }, label: txt('app.mobile.key_del') },
     };
     KEYS.ALT = KEYS.OPT; // 예전 배치 이름
     // 기본 배치: 수식키와 tab · 화살표만 한 줄로 (esc · home · end · pgup · pgdn · ⌦는 mobile-keys로 넣을 수 있어요)
@@ -101,7 +103,7 @@ function initMobile() {
       if (typeof name !== 'string' || !name) return null;
       const up = name.toUpperCase();
       if (KEYS[up]) return KEYS[up];
-      if ([...name].length === 1) return { g: name, label: `${name} 넣기`, run: () => { if (anyMod()) return fire(name); backToText(); if (editing()) document.execCommand('insertText', false, name); } };
+      if ([...name].length === 1) return { g: name, label: txt('app.mobile.key_insert', { name }), run: () => { if (anyMod()) return fire(name); backToText(); if (editing()) document.execCommand('insertText', false, name); } };
       return null;
     };
     const keysBox = mbar.querySelector('.mbar-keys');
@@ -117,7 +119,7 @@ function initMobile() {
           if (d.word) b.classList.add('word');
           b.append(d.g);
           if (pd) { const p = mk('span', 'p'); p.textContent = pd.g; b.append(p); }
-          b.setAttribute('aria-label', d.label + (pd ? ` · 위로 밀면 ${pd.label}` : ''));
+          b.setAttribute('aria-label', d.label + (pd ? txt('app.mobile.popup_hint', { label: pd.label }) : ''));
           if (d.mod) b.dataset.mod = d.mod;
           b.dataset.k = [...spec.key].length === 1 ? spec.key : spec.key.toUpperCase(); // 키 이름 (테스트 · 꾸미기용)
           b._def = d; b._pop = pd;
@@ -130,7 +132,9 @@ function initMobile() {
       document.documentElement.style.setProperty('--mbar-h', `${mbar.offsetHeight}px`); // 본문 아래 여백 = 보조 키 높이
     };
     const validLayout = (v) => Array.isArray(v) && v.length && v.every((row) => Array.isArray(row) && row.every((k) => keyDef(typeof k === 'string' ? k : k?.key)));
-    http('/api/plugin-data/core/mobile_keys').then((r) => { if (validLayout(r?.value)) { layout = r.value; renderKeys(); } }).catch(() => {});
+    const loadLayout = () => http('/api/plugin-data/core/mobile_keys').then((r) => { if (validLayout(r?.value)) { layout = r.value; renderKeys(); } }).catch(() => {});
+    loadLayout();
+    document.addEventListener('plugindata', (e) => { if (e.detail === 'core/mobile_keys') loadLayout(); }); // 다른 창 · 기기에서 배치를 바꿨으면
     renderKeys();
     // 누르기 · 위로 밀기 (Termux처럼 키 위로 손가락을 밀면 작은 글자의 두 번째 기능) · 길게 누르면 반복(↑↓←→ · ⌫)
     const REPEAT = new Set([KEYS.UP, KEYS.DOWN, KEYS.LEFT, KEYS.RIGHT, KEYS.DEL]);
@@ -167,7 +171,7 @@ function initMobile() {
       get: () => layout,
       keyNames: () => Object.keys(KEYS).filter((k) => k !== 'ALT'),
       set(next) { // null = 기본값 · 맞지 않으면 오류 글
-        if (next !== null && !validLayout(next)) return '모르는 키 이름이 있거나 줄이 비었어요';
+        if (next !== null && !validLayout(next)) return txt('app.mobile.bad_layout');
         layout = next ?? MOBILE_KEYS_DEFAULT; renderKeys();
         http('/api/plugin-data/core/mobile_keys', 'PUT', { value: next }).catch(() => {});
         return null;
@@ -185,6 +189,44 @@ function initMobile() {
       if (!e.isTrusted || !anyMod() || e.ctrlKey || e.metaKey || e.altKey || isModKey(e) || e.key === 'Unidentified' || e.key === 'Process' || e.keyCode === 229) return;
       e.preventDefault(); e.stopImmediatePropagation();
       press({ ...(e.key.length === 1 ? keyInit(e.key) : { key: e.key, code: e.code }), ...modInit(), shiftKey: !!mods.shift || e.shiftKey }); useMods();
+    }, true);
+    // ---- 여러 항목 고르기 (터치) ----
+    // 점(•)을 길게 누르면 그 항목을 골라요. 고른 게 있는 동안에는 항목을 누를 때마다 넣고 빼요 (사진 앱처럼). 빈 곳 · 선택 막대 ✕ = 해제.
+    // 데스크톱처럼: 보조 키 Shift를 켜고 누르면 범위 · Cmd/Ctrl을 켜고 누르면 하나씩 넣고 빼기.
+    // 고른 항목의 점을 잡고 끌면 함께 옮겨져요 (데스크톱과 같은 길).
+    let lastPointer = '', press0 = null, skipClick = false;
+    const picking = () => state.sel.size > 0 || mods.shift || mods.meta || mods.ctrl;
+    const rowOf = (t) => (t?.closest?.('.chev') ? null : t?.closest?.('#tree .row'));
+    document.addEventListener('pointerdown', (e) => {
+      lastPointer = e.pointerType;
+      if (e.pointerType !== 'touch') return;
+      const row = rowOf(e.target);
+      if (!row) return;
+      if (picking()) e.preventDefault(); // 고르는 중에는 글자 칸에 커서가 들어가지 않게 (키보드가 안 올라와요)
+      if (!e.target.closest('.bullet')) return;
+      clearTimeout(press0?.timer);
+      const id = +row.dataset.id;
+      press0 = { x: e.clientX, y: e.clientY, timer: setTimeout(() => { // 점 길게 누르기 = 고르기
+        press0 = null;
+        if (drag.on || state.sel.has(id)) return;
+        toggleSel(id); skipClick = true; // 손을 떼면 오는 누르기(줌인)는 건너뛰어요
+        navigator.vibrate?.(10);
+      }, 450) };
+    }, true);
+    const stopPress = () => { clearTimeout(press0?.timer); press0 = null; };
+    document.addEventListener('pointermove', (e) => { if (press0 && Math.hypot(e.clientX - press0.x, e.clientY - press0.y) > 8) stopPress(); }, true);
+    document.addEventListener('pointerup', stopPress, true);
+    document.addEventListener('pointercancel', stopPress, true);
+    document.addEventListener('contextmenu', (e) => { if (lastPointer === 'touch' && e.target.closest?.('#tree .bullet')) e.preventDefault(); }, true);
+    document.addEventListener('click', (e) => {
+      const row = lastPointer === 'touch' ? rowOf(e.target) : null;
+      if (skipClick) { skipClick = false; if (row) { e.preventDefault(); e.stopPropagation(); return; } }
+      if (!row || !picking() || drag.justEnded) return;
+      e.preventDefault(); e.stopPropagation();
+      const id = +row.dataset.id;
+      if (mods.shift && state.anchor !== null) selectRange(state.anchor, id);
+      else toggleSel(id);
+      if (mods.shift || mods.meta || mods.ctrl) useMods();
     }, true);
     // 소프트 키보드가 올라와도 막대가 키보드 바로 위에 붙게 (브라우저가 화면을 줄여 주지 않을 때의 보정)
     const vv = window.visualViewport;

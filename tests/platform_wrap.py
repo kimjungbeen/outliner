@@ -17,7 +17,7 @@ Keyboard.press = press
 from playwright.sync_api import Page
 _goto = Page.goto
 WAIT = """async () => { const id = location.hash.slice(1); if (!/^\\d+$/.test(id)) return true;
-  const r = await fetch('/api/view?parent=' + id).then((x) => x.json()).catch(() => null);
+  const r = await fetch('/api/read?what=view&parent=' + id).then((x) => x.json()).catch(() => null);
   return !!r?.node && document.querySelector('#title')?.textContent === r.node.content && !document.getAnimations().some((x) => x.playState === 'running' && x.effect?.target?.closest?.('#tree')); }"""
 def goto(self, url, *a, **k):
     r = _goto(self, url, *a, **k)

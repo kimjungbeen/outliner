@@ -3,6 +3,7 @@
 import io
 import sys
 import requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from reportlab.pdfgen import canvas
 from playwright.sync_api import sync_playwright
 
@@ -26,7 +27,7 @@ for k in range(2, 7):
 c.save()
 up = requests.post(BASE + "/api/upload", files={"file": ("목차.pdf", buf.getvalue())}).json()
 nid = requests.post(BASE + "/api/nodes", json={"parent_id": None, "position": 0, "content": "목차 " + up["markdown"]}).json()["id"]
-# 여러 PDF에서 찾기(pdfsearch)용 두 번째 PDF: 2쪽에만 "page"
+# jump의 '파일 내용'용 두 번째 PDF: 2쪽에만 "page"
 buf2 = io.BytesIO(); c2 = canvas.Canvas(buf2)
 c2.setFont("Helvetica", 30); c2.drawString(100, 700, "Appendix"); c2.showPage()
 c2.setFont("Helvetica", 30); c2.drawString(100, 700, "Last page of appendix"); c2.showPage(); c2.save()
@@ -68,21 +69,22 @@ with sync_playwright() as p:
     check("Esc → 찾기 닫고 칠한 것 지워요", page.locator(".att-pdffind").is_hidden() and page.locator(".att-pdffound").count() == 0)
     # 여러 PDF에서 찾기: 두 PDF의 "page" 7개 (목차 6 + 부록 1) → 부록 결과를 고르면 그 PDF 2쪽으로 가서 칠해요
     page.goto(f"{BASE}/"); page.wait_for_selector("#tree .text"); page.click("#tree .text >> nth=0")
-    page.keyboard.press("ControlOrMeta+/"); page.wait_for_selector(".cmdl-find"); page.keyboard.type("pdfsearch"); page.wait_for_timeout(150); page.keyboard.press("Enter")
-    page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.keyboard.type("page")
-    try: page.wait_for_function("document.querySelector('.dlg-ov:not(.out) [data-f=info]')?.textContent.startsWith('7개 · 문단 7개 · PDF 2개')", timeout=15000)
+    page.keyboard.press("ControlOrMeta+/"); page.wait_for_selector(".cmdl-dlg [data-f=search]"); page.keyboard.type("jump"); page.wait_for_timeout(150); page.keyboard.press("Enter")
+    page.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); page.keyboard.press("Tab"); page.keyboard.press("Tab"); page.keyboard.type("page")
+    try: page.wait_for_function("document.querySelector('.dlg-ov:not(.out) [data-f=info]')?.textContent.startsWith('7개 · 파일 2개')", timeout=15000)
     except Exception: print("INFO:", page.evaluate("document.querySelector('.dlg-ov:not(.out) [data-f=info]')?.textContent"), page.evaluate("document.querySelector('.dlg-ov:not(.out) [data-f=search]')?.value")); raise
     rows = page.locator(".dlg-ov:not(.out) [data-f=hit]")
     last = rows.nth(rows.count() - 1)
-    check("pdfsearch: 파일 이름 · 쪽 · 찾은 글 강조", last.locator("[data-f=hit-path]").inner_text() == "부록 · 2쪽" and last.locator("mark").first.inner_text().lower() == "page", last.inner_text())
-    page.keyboard.press("End"); [page.keyboard.press("ArrowDown") for _ in range(6)]; page.keyboard.press("Enter")
+    check("파일 내용: 파일 이름 · 쪽 · 찾은 글 강조", last.locator("[data-f=hit-path]").inner_text() == "PDF · 부록 · 2쪽" and last.locator("mark").first.inner_text().lower() == "page", last.inner_text())
+    [page.keyboard.press("ArrowDown") for _ in range(6)]; page.keyboard.press("Enter")
     card2 = page.locator(f".att-pdf[data-url='{up2['url']}']")
     page.wait_for_function(f"document.querySelector(\".att-pdf[data-url='{up2['url']}'] .att-pdffound.cur\")", timeout=10000)
-    check("pdfsearch: 고르면 그 PDF 2쪽 · 찾기 칸에 검색어 · 칠함", card2.locator(".att-pdfnum").input_value() == "2" and card2.locator(".att-pdffindq").input_value() == "page" and card2.locator(".att-pdfpg[data-page='2'] .att-pdffound.cur").count() == 1, card2.locator(".att-pdffindn").inner_text())
+    check("파일 내용: 고르면 그 PDF 2쪽 · 찾기 칸에 검색어 · 칠함", card2.locator(".att-pdfnum").input_value() == "2" and card2.locator(".att-pdffindq").input_value() == "page" and card2.locator(".att-pdfpg[data-page='2'] .att-pdffound.cur").count() == 1, card2.locator(".att-pdffindn").inner_text())
     name2 = up2["url"].split("/")[-1]
-    cached = requests.get(f"{BASE}/api/pdf-text/{name2}").json().get("pages")
-    check("pdfsearch: 꺼낸 글을 서버에 남겨요 (다음부터 다시 읽지 않게)", cached == ["Appendix", "Last page of appendix"], cached)
-    check("PDF 글 캐시: 첨부가 아닌 이름은 거절", requests.put(f"{BASE}/api/pdf-text/notahash.pdf", json={"pages": []}).status_code == 400 and requests.put(f"{BASE}/api/pdf-text/{name2}", json={"pages": "x"}).status_code == 400)
+    cached = requests.get(f"{BASE}/api/file-text/{name2}").json().get("pages")
+    check("파일 내용: 꺼낸 글을 서버에 남겨요 (다음부터 다시 읽지 않게)", cached == ["Appendix", "Last page of appendix"], cached)
+    check("예전 주소(/api/pdf-text)도 그대로 받아요", requests.get(f"{BASE}/api/pdf-text/{name2}").json().get("pages") == cached)
+    check("꺼낸 글 저장: 첨부가 아닌 이름은 거절", requests.put(f"{BASE}/api/file-text/notahash.pdf", json={"pages": []}).status_code == 400 and requests.put(f"{BASE}/api/file-text/{name2}", json={"pages": "x"}).status_code == 400)
     # 마지막 쪽 번호: 끝까지 내리면 마지막 쪽 (짧아서 맨 위까지 못 올라와도) · 쪽 번호로 옮긴 쪽은 그대로
     card1 = page.locator(f".att-pdf[data-url='{up['url']}']")
     card1.locator(".att-pdfview").evaluate("v => { v.scrollTop = v.scrollHeight; }"); page.wait_for_timeout(400)

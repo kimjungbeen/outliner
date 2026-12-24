@@ -1,6 +1,7 @@
 """형광펜 색: 서식 막대는 작게(기본 6색 + 최근 고른 색 2 + '색 더 보기'), 더 보기 칸에 색 18개 더 · 내가 고른 색 전부 · 색 고르기,
 고른 색은 모두 기록(최근 것이 앞, highlight 플러그인 칸) · ⌥/Alt+클릭으로 빼기. 사용: python3 tests/hlcolors_test.py <앱 포트>"""
 import sys, requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 B = f"http://127.0.0.1:{sys.argv[1]}"

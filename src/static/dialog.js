@@ -3,10 +3,14 @@
 // 겉모양은 둘: 앱 창(.pdf-dlg · .pdf-btn) · 플러그인 창(.wfx-dialog · .wfx-btn — 플러그인이 직접 만든 단추와 같은 모양). 배경 · 틀 · 움직임은 같아요 (.dlg-ov)
 // 플러그인도 '/dialog.js'에서 가져다 써요 (plugins/wfx/ui.js). toast도 여기서 함께 내보내요.
 import { mk, toast } from './base.js';
+import { escapeHtml } from './kit/text.js';
+import { txt } from './text.js';
 
 const open = []; // 떠 있는 창들 (맨 뒤가 맨 위)
 /** 대화창이 떠 있나요? (앱 단축키 · Esc가 비켜 줄 때) */
 const modalOpen = () => open.length > 0;
+/** 떠 있는 창 수 (키 누르기가 연 확인 창을 기다릴 때) */
+const modalCount = () => open.length;
 
 /** 빈 창 틀 → { ov, dlg, close(v) }. 내용은 dlg에 넣어요.
  *  close(v, { instant }): instant면 사라지는 움직임 없이 바로 닫아요
@@ -70,18 +74,18 @@ function modal({ title, body = '', bodyCls = '', buttons = [], plugin = false, c
   });
 }
 
-const escHtml = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-
 /** 고르기: buttons [{ label, value, primary?, danger? }] → value · Esc = null */
 const askChoice = (title, html, buttons) => modal({ title, body: html, bodyCls: 'pdf-sub', buttons });
 
 /** 지우기 전에 한 번 더 물어요 (모든 지우기 · 삭제가 이 창을 써요) → 지우면 true. what: 무엇을 (글자 그대로) · note: 덧붙일 말(HTML) */
 const confirmDelete = (what, note = '') =>
-  askChoice('지우기', `<b>${escHtml(what)}</b> — 지울까요?${note ? `<br>${note}` : ''}`, [{ label: '취소', value: false }, { label: '지우기', value: true, primary: true, danger: true }]).then(Boolean);
+  askChoice(txt('app.dialog.delete'), txt('app.dialog.delete_confirm', { escHtml: escapeHtml(what), v2: note ? `<br>${note}` : '' }), [{ label: txt('common.cancel'), value: false }, { label: txt('app.dialog.delete'), value: true, primary: true, danger: true }]).then(Boolean);
 
-/** 글 한 칸을 받는 작은 창 → { action, text } (Esc · 밖 누르기 = null). ⌘Enter = primary 단추, danger 단추는 한 번 더 물어요 */
-function askText(title, value, buttons, help = '', { select = false } = {}) {
-  const ta = mk('textarea', 'pdf-note'); ta.value = value; ta.rows = 4; ta.spellcheck = false;
+/** 글 한 칸을 받는 작은 창 → { action, text } (Esc · 밖 누르기 = null). ⌘Enter = primary 단추, danger 단추는 한 번 더 물어요
+ *  line: 한 줄 칸 — Enter만 눌러도 primary 단추 (길이 · 이름처럼 짧은 값) */
+function askText(title, value, buttons, help = '', { select = false, line = false } = {}) {
+  const ta = line ? mk('input', 'pdf-note pdf-line') : mk('textarea', 'pdf-note'); ta.value = value; ta.spellcheck = false;
+  if (!line) ta.rows = 4;
   const body = document.createDocumentFragment();
   if (help) body.append(Object.assign(mk('p', 'pdf-sub'), { innerHTML: help })); // 제목 바로 아래 도움말
   body.append(ta);
@@ -89,7 +93,7 @@ function askText(title, value, buttons, help = '', { select = false } = {}) {
     title, body,
     buttons: buttons.map((b) => ({ ...b, before: b.danger ? () => confirmDelete(ta.value.trim().slice(0, 40) || title) : null })),
     onKey: (e, close) => {
-      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return false;
+      if (e.key !== 'Enter' || e.isComposing || !(line || e.metaKey || e.ctrlKey)) return false;
       e.preventDefault(); e.stopPropagation(); close(buttons.find((b) => b.primary)?.value ?? null);
       return true;
     },
@@ -97,4 +101,4 @@ function askText(title, value, buttons, help = '', { select = false } = {}) {
   }).then((v) => v && { action: v, text: ta.value.trim() });
 }
 
-export { modalOpen, modalShell, modal, askChoice, askText, confirmDelete, toast };
+export { modalCount, modalOpen, modalShell, modal, askChoice, askText, confirmDelete, toast };

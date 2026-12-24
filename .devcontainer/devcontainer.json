@@ -1,0 +1,11 @@
+// GitHub Codespaces: 열면 Outliner가 4300번에 저절로 켜져요. 주소는 Codespace를 만든 본인만 열 수 있어요 (Private)
+{
+  "name": "Outliner",
+  "image": "mcr.microsoft.com/devcontainers/python:3.13",
+  "hostRequirements": { "cpus": 2 },
+  // 개발 설치라 글은 이 폴더의 data/에 남아요 (껐다 켜거나 다시 만들어도(Rebuild) 그대로 · git에는 안 올라가요)
+  "postCreateCommand": "pip install --user -e .",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "forwardPorts": [4300],
+  "portsAttributes": { "4300": { "label": "Outliner", "onAutoForward": "openBrowserOnce" } }
+}

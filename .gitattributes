@@ -1,0 +1,3 @@
+# 공개 저장소로 내보낼 때(git archive) 빼는 것
+*.whl export-ignore
+.ruff_cache export-ignore

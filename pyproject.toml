@@ -1,0 +1,45 @@
+# pip 설치: 개발(이 폴더를 고치면 바로 반영) python3 -m pip install -e .   ·   설치 파일 python3 -m build --wheel → dist/outliner-<만든 시각>-py3-none-any.whl (버전은 setup.py)
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "outliner"
+dynamic = ["version"]
+description = "내 컴퓨터용 outliner (Flask + SQLite)"
+requires-python = ">=3.9"
+dependencies = ["flask>=3.0"]
+
+[project.scripts]
+outliner = "outliner.__main__:main"
+
+[tool.setuptools]
+packages = ["outliner", "outliner.backend"]
+package-dir = { outliner = "src", "outliner.backend" = "src/backend" }
+include-package-data = false
+
+[tool.setuptools.package-data]
+outliner = ["static/**/*", "plugins/**/*"]
+
+
+# 코드 검사: ruff check . && ruff format --check . && mypy (앱 코드만 — tests/는 빼요)
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["src/static", "src/plugins", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RET", "PIE"]
+ignore = ["SIM105"]  # try … except … pass가 더 읽기 쉬워요
+
+[tool.ruff.lint.per-file-ignores]
+"src/backend/store.py" = ["E501"]  # SQL 표 정의는 한 문장을 한 줄로
+
+[tool.mypy]
+files = ["src/server.py", "src/__main__.py", "src/backend"]
+mypy_path = "src"
+explicit_package_bases = true
+python_version = "3.10"  # mypy가 지원하는 가장 낮은 판 — 실행은 3.9에서도 돼요 (from __future__ import annotations)
+disallow_untyped_defs = true
+check_untyped_defs = true
+warn_return_any = false

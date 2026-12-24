@@ -2,11 +2,16 @@
 
 import { fileTokens, fmtTime, parseTime } from './lib.js';
 import { http, listeners, mk, state, toast } from './base.js';
-import { ck, flushAll, patch, toggle } from './app.js';
+import { coreMap } from './coremap.js';
+import { ck, flushAll, read } from './data.js';
 import { askText, confirmDelete } from './dialog.js';
-import { addMark, mediaMarks, PDF_ICON } from './markup.js';
-import { copyMarkLink, markHref, markList } from './marks.js';
+import { dragCorner, dragPointer } from './kit/drag.js';
+import { dropLocal, readJson, readLocal, writeJson, writeLocal } from './kit/local.js';
+import { addMark, mediaMarks, nextZoom, zoomBtns, zoomGestures } from './markup.js';
+import { copyMarkLink, downloadAttachment, markHref, markList } from './marks.js';
 import { openHit, pal } from './commands.js';
+import { txt } from './text.js';
+import { ICONS, MEDIA_ICONS } from './icons.js';
 
 // ---- 첨부 재생 · 읽기 위치: PDF는 마지막 페이지, 영상 · 오디오는 마지막 재생 위치를 DB에 기억해요 ----
 const mediaPos = new Map(); // 파일 주소 → {page?, t?}
@@ -24,6 +29,7 @@ addEventListener('pagehide', () => { for (const [url, t] of posTimers) { clearTi
 const mediaEls = new Map(); // 파일 주소 → 요소
 function reuseMedia(url, make) { // (같은 파일이 여러 항목에 있으면 마지막으로 그린 곳으로 옮겨져요)
   let el = mediaEls.get(url);
+  if (el?.elsewhere) return el.elsewhere(); // 팝업 · 분할 칸에서 보는 중이면 항목 자리에는 안내만 (viewframe.js)
   if (!el) { el = make(); mediaEls.set(url, el); }
   else if (el.onReattach) { // 요소를 떼었다 붙이면 안쪽 스크롤 위치가 0으로 돌아가요 → 다시 붙은 뒤 되돌려요 (그리기 전에)
     queueMicrotask(() => el.onReattach());
@@ -40,11 +46,13 @@ function mediaWithPos(el, url) { // 영상 · 오디오: 마지막 위치에서 
   el.addEventListener('pause', () => saveMediaPos(url, { t: el.currentTime }, true));
   el.addEventListener('seeked', () => { saveMediaPos(url, { t: el.currentTime }); player.inlineSeeked(el, url); });
   el.addEventListener('ended', () => saveMediaPos(url, { t: 0 }, true)); // 끝까지 봤으면 다음엔 처음부터
-  // 재생 중인 항목을 접거나 다른 화면으로 가면 브라우저가 멈춰요 → 아래 재생 막대가 그 자리부터 (구간 반복 · 반복 설정도 그대로) 이어서 재생
+  // 재생 중인 항목을 접거나 다른 화면으로 가면 브라우저가 멈춰요 → 그 플레이어를 팝업으로 꺼내 이어서 재생 (팝업을 못 쓰는 플레이어면 아래 재생 막대가 그 자리부터, 구간 반복 · 반복 설정도 그대로)
   let playing = false;
   el.addEventListener('play', () => { playing = true; player.pauseFor(el); player.follow(el, url); });
   el.addEventListener('ended', () => { playing = false; });
   el.addEventListener('pause', () => setTimeout(() => {
+    const card = el.closest('.att-vid, .att-audio'); // 막대 대신 그 플레이어를 팝업으로 — 다시 펼쳐도 플레이어가 둘이 되지 않아요 (항목 자리에는 안내만)
+    if (playing && !el.isConnected && card?.popOut) { card.popOut(); el.play().catch(() => {}); return; }
     if (playing && !el.isConnected) player.takeOver(url, el.currentTime, mediaCtl.get(el)?.st);
     playing = false;
   }));
@@ -54,42 +62,15 @@ function mediaWithPos(el, url) { // 영상 · 오디오: 마지막 위치에서 
 // ---- 미디어 조작부: 항목 안의 플레이어와 아래 재생 막대가 똑같은 것을 써요 ----
 // 위치 막대 · 시간(눌러서 입력) · −5 · 재생 · +15 · 구간 반복(A-B, 시간 입력) · 반복
 const mediaCtl = new WeakMap(); // 미디어 요소 → 그 조작부 (막대로 넘길 때 설정을 함께 넘기려고)
-const MSVG = (d, fill = false) => `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"'}>${d}</svg>`;
-const MICON = {
-  play: MSVG('<path d="M5 3.5v9l7-4.5z"/>', true),
-  pause: MSVG('<path d="M5 3.5h2v9H5zM9 3.5h2v9H9z"/>', true),
-  prev: MSVG('<path d="M4 3.5v9M12.5 3.5v9L6 8z"/>', true),
-  next: MSVG('<path d="M12 3.5v9M3.5 3.5v9L10 8z"/>', true),
-  shuffle: MSVG('<path d="M2.5 4.5h2.2c1.2 0 2.3.6 3 1.6l1.6 2.3c.7 1 1.8 1.6 3 1.6h1.2M2.5 11.5h2.2c1.2 0 2.3-.6 3-1.6M10 5.6c.6-.7 1.4-1.1 2.3-1.1h1.2M12 2.8l1.7 1.7L12 6.2M12 8.3l1.7 1.7-1.7 1.7"/>'),
-  repeat: MSVG('<path d="M3 7V6a2 2 0 0 1 2-2h7.5M10.5 2l2 2-2 2M13 9v1a2 2 0 0 1-2 2H3.5M5.5 14l-2-2 2-2"/>'),
-  repeatOne: MSVG('<path d="M3 7V6a2 2 0 0 1 2-2h7.5M10.5 2l2 2-2 2M13 9v1a2 2 0 0 1-2 2H3.5M5.5 14l-2-2 2-2"/><path d="M7.4 7.2 8.5 6.5v3.6" stroke-width="1.3"/>'),
-  close: MSVG('<path d="M4 4l8 8M12 4l-8 8"/>'),
-  mini: MSVG('<path d="M4 6l4 4 4-4"/>'),
-  expand: MSVG('<path d="M4 10l4-4 4 4"/>'),
-  full: MSVG('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
-  queue: MSVG('<path d="M2.5 4h11M2.5 8h11M2.5 12h6.5M11.5 10.2v3.6l3-1.8z"/>'),
-  toBar: MSVG('<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><rect x="8" y="8" width="4.5" height="3.5" rx=".6" fill="currentColor" stroke="none"/>'),
-  mark: MSVG('<path d="M4.5 2.5h7v11L8 10.8 4.5 13.5z"/>'),
-  toNode: MSVG('<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M5.5 5.5h4v4M9.5 5.5 5 10"/>'),
-};
 function mediaBtn(label, fn, { icon = '', text = '', cls = '' } = {}) {
   const b = mk('button', `mp-btn ${cls}`.trim()); b.type = 'button';
-  if (icon) b.innerHTML = MICON[icon]; else b.textContent = text;
+  if (icon) b.innerHTML = MEDIA_ICONS[icon]; else b.textContent = text;
   b.title = label; b.setAttribute('aria-label', label); b.onclick = fn;
   return b;
 }
 // 구간 반복 기록: 곡(파일 주소)마다 정했던 A–B 구간을 DB(plugin_data 'core' media_loops)에 남겨, 칩으로 다시 고르거나 지워요
-const mediaLoops = new Map(); // 파일 주소 → [{ a, b }] (시작 순)
-const loadLoops = () => http('/api/plugin-data/core/media_loops').then((r) => {
-  mediaLoops.clear();
-  for (const [k, v] of Object.entries(r.value || {})) if (Array.isArray(v)) mediaLoops.set(k, v);
-  document.dispatchEvent(new Event('medialoops'));
-}).catch(() => {});
-loadLoops();
-function saveLoops() {
-  document.dispatchEvent(new Event('medialoops')); // 항목 안 · 막대의 칩을 함께 다시 그림
-  http('/api/plugin-data/core/media_loops', 'PUT', { value: Object.fromEntries(mediaLoops) }).catch((e) => toast(`구간 기록을 저장하지 못했어요: ${e.message}`, 4000));
-}
+// 파일 주소 → [{ a, b }] (시작 순). 바뀌면 'medialoops' — 항목 안 · 막대의 칩을 함께 다시 그려요
+const { map: mediaLoops, load: loadLoops, save: saveLoops } = coreMap('media_loops', { event: 'medialoops', failed: (message) => txt('app.media.loops_save_failed', { message }) });
 function addLoop(url, a, b) {
   if (!url) return;
   const list = mediaLoops.get(url) || [];
@@ -104,39 +85,52 @@ function removeLoop(url, loop) {
   if (list.length) mediaLoops.set(url, list); else mediaLoops.delete(url);
   saveLoops();
 }
-const REPEAT_NAME = { off: '반복 끄기', all: '전체 반복', one: '한 곡 반복' };
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const REPEAT_NAME = { off: txt('app.media.repeat_off'), all: txt('app.media.repeat_all'), one: txt('app.media.repeat_one') };
 /** 미디어 요소 하나의 조작부. modes: 반복 단추가 도는 순서 (항목 안: 끔 → 한 곡 / 막대: 끔 → 전체 → 한 곡)
  *  prev · next · extra: 막대의 이전 · 다음 · 섞기 단추를 제자리에 끼워 넣음. 끝났을 때 처리는 부르는 쪽이 ended()로 */
-function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null, extra = [], fullscreen = null } = {}) {
+function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null, extra = [], fullscreen = null, download = null } = {}) {
   const st = { repeat: 'off', loopA: null, loopB: null }; // 반복 · 구간 반복(A-B)
   const box = mk('div', 'mctl');
   const line = mk('div', 'mp-line');
-  const seek = mk('input', 'mp-seek'); seek.type = 'range'; seek.min = 0; seek.max = 1000; seek.value = 0; seek.setAttribute('aria-label', '재생 위치');
+  const seek = mk('input', 'mp-seek'); seek.type = 'range'; seek.min = 0; seek.max = 1000; seek.value = 0; seek.setAttribute('aria-label', txt('app.media.position'));
   const fill = () => seek.style.setProperty('--p', `${seek.value / 10}%`); // 지나온 부분 칠하기
   seek.oninput = () => { fill(); if (media.duration) media.currentTime = (seek.value / 1000) * media.duration; };
   seek.addEventListener('keydown', (e) => e.stopPropagation()); // ←→는 위치 옮기기 (앱 단축키로 새지 않게)
-  const time = mk('button', 'mp-time'); time.type = 'button'; time.title = '눌러서 시간 넣기 (예: 1:23 · 95 · 1분 30초)';
+  const time = mk('button', 'mp-time'); time.type = 'button'; time.title = txt('app.media.position_hint');
   time.onclick = editTime;
   const track = mk('span', 'mp-track'), ticks = mk('span', 'mp-ticks'); // 위치 막대 위의 북마크 눈금
   track.append(seek, ticks);
   line.append(track, time);
-  const playBtn = mediaBtn('재생 · 일시정지', () => (media.paused ? media.play().catch(() => {}) : media.pause()), { icon: media.paused ? 'play' : 'pause' });
-  const repeatBtn = mediaBtn('반복', () => { st.repeat = modes[(modes.indexOf(st.repeat) + 1) % modes.length]; paint(); }, { icon: 'repeat' });
-  const abBtn = mediaBtn('구간 반복', tapAB, { text: 'A-B', cls: 'mp-ab' });
-  const markBtn = mediaBtn('북마크', () => { markBox.hidden = !markBox.hidden; paintMarks(); }, { icon: 'mark', cls: 'mp-markbtn' });
+  const playBtn = mediaBtn(txt('app.media.play_pause'), () => (media.paused ? media.play().catch(() => {}) : media.pause()), { icon: media.paused ? 'play' : 'pause' });
+  const repeatBtn = mediaBtn(txt('app.media.repeat'), () => { st.repeat = modes[(modes.indexOf(st.repeat) + 1) % modes.length]; paint(); }, { icon: 'repeat' });
+  const abBtn = mediaBtn(txt('app.media.ab_repeat'), tapAB, { text: 'A-B', cls: 'mp-ab' });
+  const markBtn = mediaBtn(txt('app.media.bookmark'), () => { markBox.hidden = !markBox.hidden; paintMarks(); }, { icon: 'mark', cls: 'mp-markbtn' });
+  // 재생 속도: 파일마다 기억해요 (글자 칸으로 — 터치에서도 그대로). 영상 · 오디오를 새로 불러오면 브라우저가 1배로 되돌려서 다시 맞춰요
+  const speed = mk('select', 'mp-speed'); speed.title = txt('app.media.speed'); speed.setAttribute('aria-label', txt('app.media.speed'));
+  for (const r of SPEEDS) { const o = mk('option'); o.value = r; o.textContent = `${r}×`; speed.append(o); }
+  const showRate = () => { speed.value = String(media.playbackRate); speed.classList.toggle('on', media.playbackRate !== 1); };
+  const applyRate = () => mediaPosReady.then(() => { const r = mediaPos.get(fileKey())?.rate || 1; if (media.playbackRate !== r) media.playbackRate = r; showRate(); });
+  speed.onchange = () => { media.playbackRate = +speed.value; saveMediaPos(fileKey(), { rate: +speed.value }, true); };
+  speed.addEventListener('keydown', (e) => e.stopPropagation()); // ↑↓는 속도 고르기 (앱 단축키로 새지 않게)
+  media.addEventListener('ratechange', showRate);
+  media.addEventListener('loadedmetadata', applyRate);
+  media.addEventListener('play', applyRate); // 막대에서 바꾼 뒤 항목 안에서 재생해도 같게
+  applyRate();
   const skip = (d) => { if (media.duration) media.currentTime = Math.min(Math.max(0, media.currentTime + d), media.duration - 0.05); };
   const row = mk('div', 'mp-row');
   row.append(
-    ...[prev, mediaBtn('5초 전', () => skip(-5), { text: '−5', cls: 'mp-skip' }), playBtn, mediaBtn('15초 후', () => skip(15), { text: '+15', cls: 'mp-skip' }), next].filter(Boolean),
-    mk('span', 'mp-gap'), markBtn, abBtn, repeatBtn, ...extra,
-    ...(fullscreen ? [mediaBtn('전체 화면', fullscreen, { icon: 'full' })] : []),
+    ...[prev, mediaBtn(txt('app.media.back5'), () => skip(-5), { text: '−5', cls: 'mp-skip' }), playBtn, mediaBtn(txt('app.media.forward15'), () => skip(15), { text: '+15', cls: 'mp-skip' }), next].filter(Boolean),
+    mk('span', 'mp-gap'), markBtn, abBtn, repeatBtn, speed, ...extra,
+    ...(download ? [mediaBtn(txt('app.media.download'), download, { icon: 'download' })] : []),
+    ...(fullscreen ? [mediaBtn(txt('app.media.fullscreen'), fullscreen, { icon: 'full' })] : []),
   );
   // 구간 반복이 켜지면 A · B 시간 칸: 고쳐 넣으면 바로 적용 (B를 비우면 A부터 끝까지)
   const abRow = mk('div', 'mp-abrow'); abRow.hidden = true;
-  const timeIn = (label, ph) => { const i = mk('input', 'mp-timein'); i.placeholder = ph; i.setAttribute('aria-label', label); i.title = '1:23 · 95 · 1분 30초'; return i; };
-  const inA = timeIn('구간 시작(A)', '시작'), inB = timeIn('구간 끝(B)', '끝까지');
+  const timeIn = (label, ph) => { const i = mk('input', 'mp-timein'); i.placeholder = ph; i.setAttribute('aria-label', label); i.title = txt('app.media.time_placeholder'); return i; };
+  const inA = timeIn(txt('app.media.ab_start'), txt('app.media.start')), inB = timeIn(txt('app.media.ab_end'), txt('app.media.to_end'));
   const lab = (t) => { const x = mk('span', 'mp-ablabel'); x.textContent = t; return x; };
-  abRow.append(lab('구간 반복  A'), inA, lab('B'), inB);
+  abRow.append(lab(txt('app.media.ab_label')), inA, lab('B'), inB);
   for (const [inp, which] of [[inA, 'A'], [inB, 'B']]) {
     inp.addEventListener('keydown', (e) => {
       e.stopPropagation(); // 앱 단축키로 새지 않게
@@ -158,11 +152,11 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
     go: (m) => { media.currentTime = Math.min(m.t, (media.duration || Infinity) - 0.05); media.play().catch(() => {}); },
     link: (m) => markHref('media', fileKey(), m, { n: nodeOf() }),
     extra: { // 시간도 고쳐요: 1:23 · 95 · 1분 30초, '지금 위치로' 단추
-      label: '시간', get: (m) => fmtTime(m.t), now: () => ({ t: Math.round(media.currentTime * 10) / 10 }),
+      label: txt('app.media.time'), get: (m) => fmtTime(m.t), now: () => ({ t: Math.round(media.currentTime * 10) / 10 }),
       parse: (v) => {
         const t = parseTime(v);
-        if (t == null) return '시간은 1:23 · 95 · 1분 30초처럼 넣어요';
-        if (Number.isFinite(media.duration) && t >= media.duration) return `곡 길이(${fmtTime(media.duration)})보다 길어요`;
+        if (t == null) return txt('app.media.bad_time');
+        if (Number.isFinite(media.duration) && t >= media.duration) return txt('app.media.too_long', { fmtTime: fmtTime(media.duration) });
         return { t: Math.round(t * 10) / 10 };
       },
     },
@@ -172,7 +166,7 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
   async function addHere() {
     const key = fileKey(), t = Math.round(media.currentTime * 10) / 10;
     if (!key) return;
-    const ans = await askText('북마크 이름', fmtTime(t), [{ label: '취소', value: null }, { label: '만들기', value: 'save', primary: true }], `${fmtTime(t)} 자리에 북마크를 만들어요`, { select: true });
+    const ans = await askText(txt('app.media.mark_name'), fmtTime(t), [{ label: txt('common.cancel'), value: null }, { label: txt('app.media.create'), value: 'save', primary: true }], txt('app.media.mark_at', { fmtTime: fmtTime(t) }), { select: true });
     if (!ans) return;
     const m = addMark('media', key, { t, name: ans.text.trim() || fmtTime(t) });
     copyMarkLink(m.name, markHref('media', key, m, { n: nodeOf() }));
@@ -181,10 +175,10 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
     const all = mediaMarks.get(fileKey()) || [], d = media.duration;
     markBtn.setAttribute('aria-pressed', !markBox.hidden);
     markBtn.classList.toggle('has', all.length > 0);
-    markBtn.title = all.length ? `북마크 ${all.length}개` : '북마크'; markBtn.setAttribute('aria-label', markBtn.title);
+    markBtn.title = all.length ? txt('app.media.marks_n', { n: all.length }) : txt('app.media.bookmark'); markBtn.setAttribute('aria-label', markBtn.title);
     ticks.replaceChildren(...(Number.isFinite(d) && d > 0 ? all.map((m) => { const k = mk('span', 'mp-tick'); k.style.left = `${Math.min(100, (m.t / d) * 100)}%`; k.title = `${m.name} · ${fmtTime(m.t)}`; return k; }) : []));
     if (markBox.hidden) return;
-    markAdd.innerHTML = PDF_ICON.mark; markAdd.append(` 지금 위치에 북마크 · ${fmtTime(media.currentTime)}`);
+    markAdd.innerHTML = ICONS.mark; markAdd.append(txt('app.media.mark_here', { fmtTime: fmtTime(media.currentTime) }));
     marksUi.paint();
   }
   document.addEventListener('mediamarks', paintMarks);
@@ -193,13 +187,13 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
   function paintSaved() {
     const key = fileKey(), list = mediaLoops.get(key) || [];
     savedRow.hidden = !list.length;
-    savedRow.replaceChildren(...(list.length ? [lab('저장한 구간')] : []), ...list.map((l) => {
+    savedRow.replaceChildren(...(list.length ? [lab(txt('app.media.saved_loops'))] : []), ...list.map((l) => {
       const chip = mk('span', 'mp-chip');
-      const pick = mk('button', 'mp-chipgo'); pick.type = 'button'; pick.textContent = `${fmtTime(l.a)}–${fmtTime(l.b)}`; pick.title = '이 구간 반복';
+      const pick = mk('button', 'mp-chipgo'); pick.type = 'button'; pick.textContent = `${fmtTime(l.a)}–${fmtTime(l.b)}`; pick.title = txt('app.media.loop_this');
       pick.setAttribute('aria-pressed', same(l));
       pick.onclick = () => { st.loopA = l.a; st.loopB = l.b; media.currentTime = l.a; paint(); };
-      const del = mk('button', 'mp-chipx'); del.type = 'button'; del.textContent = '×'; del.title = '이 구간 지우기'; del.setAttribute('aria-label', `${pick.textContent} 구간 지우기`);
-      del.onclick = async () => { if (await confirmDelete(`구간 ${pick.textContent}`)) removeLoop(key, l); };
+      const del = mk('button', 'mp-chipx'); del.type = 'button'; del.textContent = '×'; del.title = txt('app.media.delete_loop'); del.setAttribute('aria-label', txt('app.media.delete_loop_of', { textContent: pick.textContent }));
+      del.onclick = async () => { if (await confirmDelete(txt('app.media.loop_of', { textContent: pick.textContent }))) removeLoop(key, l); };
       chip.append(pick, del);
       return chip;
     }));
@@ -210,15 +204,15 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
   const record = () => { if (st.loopA != null && st.loopB != null) addLoop(fileKey(), st.loopA, st.loopB); };
 
   const showTime = () => { if (!time.querySelector('input')) time.textContent = `${fmtTime(media.currentTime)} / ${fmtTime(media.duration)}`; };
-  media.addEventListener('play', () => { playBtn.innerHTML = MICON.pause; });
-  media.addEventListener('pause', () => { playBtn.innerHTML = MICON.play; });
+  media.addEventListener('play', () => { playBtn.innerHTML = MEDIA_ICONS.pause; });
+  media.addEventListener('pause', () => { playBtn.innerHTML = MEDIA_ICONS.play; });
   media.addEventListener('loadedmetadata', showTime);
   media.addEventListener('durationchange', showTime);
   media.addEventListener('timeupdate', () => {
     if (st.loopB != null && media.currentTime >= st.loopB) media.currentTime = st.loopA; // 구간 반복
     if (media.duration) { seek.value = Math.round((media.currentTime / media.duration) * 1000); fill(); }
     showTime();
-    if (!markBox.hidden) markAdd.lastChild.textContent = ` 지금 위치에 북마크 · ${fmtTime(media.currentTime)}`;
+    if (!markBox.hidden) markAdd.lastChild.textContent = txt('app.media.mark_here', { fmtTime: fmtTime(media.currentTime) });
   });
   // 끝났을 때: 구간 반복(A만 정했으면 A부터 끝까지) · 한 곡 반복이면 다시 재생하고 true
   function ended() {
@@ -233,13 +227,13 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
     if (which === 'B' && !v) { st.loopB = null; return paint(); }
     const t = parseTime(v);
     const max = media.duration || Infinity;
-    if (t == null || t >= max) { toast(t == null ? '시간은 1:23 · 95 · 1분 30초처럼 넣어요' : '곡 길이보다 길어요'); return paint(); }
+    if (t == null || t >= max) { toast(t == null ? txt('app.media.bad_time') : txt('app.media.longer_than_track')); return paint(); }
     if (which === 'A') {
       st.loopA = t;
       if (st.loopB != null && st.loopB <= st.loopA + 0.3) st.loopB = null;
     } else {
       if (st.loopA == null) st.loopA = 0;
-      if (t <= st.loopA + 0.3) { toast('끝(B)은 시작(A)보다 뒤여야 해요'); return paint(); }
+      if (t <= st.loopA + 0.3) { toast(txt('app.media.b_after_a')); return paint(); }
       st.loopB = t;
     }
     record();
@@ -258,14 +252,16 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
   // 시간 글자를 누르면 입력칸: Enter로 그 시간으로, Esc · 밖을 누르면 취소
   function editTime() {
     if (time.querySelector('input')) return;
-    const inp = mk('input', 'mp-timein'); inp.value = fmtTime(media.currentTime); inp.setAttribute('aria-label', '이동할 시간');
+    const inp = mk('input', 'mp-timein'); inp.value = fmtTime(media.currentTime); inp.setAttribute('aria-label', txt('app.media.seek_to'));
     time.replaceChildren(inp); inp.focus(); inp.select();
+    let finished = false;
     const done = (ok) => {
-      if (!inp.isConnected) return;
+      if (finished) return; // 칸을 지우면 blur가 곧바로 다시 불러요 — 한 번만 (두 번 지우다 오류가 나 시간이 안 옮겨지던 문제)
+      finished = true;
       const t = ok ? parseTime(inp.value) : null;
+      if (t != null && media.duration) media.currentTime = Math.min(t, media.duration - 0.05); // 칸을 지우기 전에 옮겨요
+      else if (ok) toast(txt('app.media.bad_time'));
       inp.remove();
-      if (t != null && media.duration) media.currentTime = Math.min(t, media.duration - 0.05);
-      else if (ok) toast('시간은 1:23 · 95 · 1분 30초처럼 넣어요');
       showTime();
     };
     inp.addEventListener('keydown', (e) => {
@@ -280,13 +276,13 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
     if (!modes.includes(st.repeat)) st.repeat = 'off';
     const nx = modes[(modes.indexOf(st.repeat) + 1) % modes.length];
     repeatBtn.setAttribute('aria-pressed', st.repeat !== 'off');
-    repeatBtn.innerHTML = MICON[st.repeat === 'one' ? 'repeatOne' : 'repeat'];
-    repeatBtn.title = `${st.repeat === 'off' ? '반복: 꺼짐' : REPEAT_NAME[st.repeat]} (누르면 ${REPEAT_NAME[nx]})`;
+    repeatBtn.innerHTML = MEDIA_ICONS[st.repeat === 'one' ? 'repeatOne' : 'repeat'];
+    repeatBtn.title = txt('app.media.repeat_title', { v1: st.repeat === 'off' ? txt('app.media.repeat_off_title') : REPEAT_NAME[st.repeat], v2: REPEAT_NAME[nx] });
     repeatBtn.setAttribute('aria-label', repeatBtn.title);
     const { loopA, loopB } = st;
     abBtn.setAttribute('aria-pressed', loopA != null);
     abBtn.textContent = loopA == null ? 'A-B' : loopB == null ? `A ${fmtTime(loopA)}` : `${fmtTime(loopA)}–${fmtTime(loopB)}`;
-    abBtn.title = loopA == null ? '구간 반복: 시작(A) 정하기' : loopB == null ? '끝(B) 정하기 — 누르면 A~B를 반복해요' : '구간 반복 끄기';
+    abBtn.title = loopA == null ? txt('app.media.ab_set_a') : loopB == null ? txt('app.media.ab_set_b') : txt('app.media.ab_off');
     abBtn.setAttribute('aria-label', abBtn.title);
     abRow.hidden = loopA == null;
     if (document.activeElement !== inA) inA.value = loopA == null ? '' : fmtTime(loopA);
@@ -300,6 +296,34 @@ function mediaControls(media, { modes = ['off', 'one'], prev = null, next = null
   return ctl;
 }
 /** 항목 안의 오디오 · 영상: 마지막 위치에서 이어서 + 막대와 같은 조작부 */
+/** 영상 확대 · 축소: 틀(box) 안에서 키우고, 키웠을 때는 끌어서 옮겨요. 돌려주는 단추는 조작부에 넣어요 */
+function videoZoom(video, box) {
+  let z = 1, x = 0, y = 0, moved = false;
+  const paint = () => {
+    const w = box.clientWidth, h = box.clientHeight;
+    x = Math.min(0, Math.max(w - w * z, x)); y = Math.min(0, Math.max(h - h * z, y));
+    video.style.transform = z === 1 ? '' : `translate(${x}px, ${y}px) scale(${z})`;
+    box.classList.toggle('zoomed', z > 1);
+    ui.show(z);
+  };
+  const at = (r, cx = box.clientWidth / 2, cy = box.clientHeight / 2) => {
+    const n = Math.min(5, Math.max(1, z * r));
+    x = cx - ((cx - x) * n) / z; y = cy - ((cy - y) * n) / z; z = n;
+    paint();
+  };
+  const ui = zoomBtns((dir) => at(Math.max(1, nextZoom(z, dir)) / z), () => at(1 / z));
+  zoomGestures(box, at);
+  box.addEventListener('pointerdown', (e) => {
+    moved = false;
+    if (z === 1 || e.button) return;
+    const sx = e.clientX - x, sy = e.clientY - y, x0 = e.clientX, y0 = e.clientY;
+    const mv = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 4) moved = true; if (moved) { x = ev.clientX - sx; y = ev.clientY - sy; paint(); } };
+    dragPointer({ move: mv });
+  });
+  box.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); moved = false; } }, true); // 끌어 옮긴 뒤의 클릭은 재생 · 일시정지가 아니에요
+  document.addEventListener('fullscreenchange', () => { if (box.isConnected) paint(); });
+  return ui;
+}
 function inlinePlayer(el, url, opts) {
   mediaWithPos(el, url);
   const ctl = mediaControls(el, opts);
@@ -315,52 +339,51 @@ function inlinePlayer(el, url, opts) {
 const player = (() => {
   let bar = null, media = null, ctl = null, queue = [], at = -1, order = [], lastSave = -1;
   let title = null, count = null, shuffleBtn = null, miniPlay = null, miniBtn = null, listBtn = null, listEl = null, toNodeBtn = null, toBarBtn = null, lastMirror = -1;
-  let shuffled = false, mini = false, listOpen = false;
-  let dragEnd = 0, corner = 'br'; // 막대가 붙은 화면 모서리: t/b(위/아래) + l/r(왼/오른)
-  try { corner = localStorage.getItem('outliner.mplayer.corner') || 'br'; } catch {}
+  let shuffled = false, mini = readLocal('outliner.mplayer.mini') === '1', listOpen = readLocal('outliner.mplayer.list') === '1';
+  let dragEnd = 0, corner = readLocal('outliner.mplayer.corner') || 'br'; // 막대가 붙은 화면 모서리: t/b(위/아래) + l/r(왼/오른)
   let ext = null; // 따라가는 중인 항목 안의 미디어 요소
   let source = null; // 재생 목록을 만든 항목 { id } — 그 아래 항목이 바뀌면(옮기기 · 넣기 · 지우기) 목록을 다시 맞춰요
   const tracked = new WeakSet();
-  try { mini = localStorage.getItem('outliner.mplayer.mini') === '1'; listOpen = localStorage.getItem('outliner.mplayer.list') === '1'; } catch {}
   const shuffleAll = (n) => { const a = [...Array(n).keys()]; for (let k = n - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [a[k], a[j]] = [a[j], a[k]]; } return a; };
   const cur = () => ext || media; // 지금 소리를 내는 요소
   const toggle = () => { const m = cur(); if (m.paused) m.play().catch(() => {}); else m.pause(); };
 
   function build() {
-    bar = mk('div', 'mplayer'); bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', '재생 막대');
+    bar = mk('div', 'mplayer'); bar.setAttribute('role', 'region'); bar.setAttribute('aria-label', txt('app.media.player_bar'));
     media = mk('video', 'mp-video'); media.playsInline = true; media.preload = 'auto';
     media.onclick = toggle;
     // 위: 제목 · 몇 번째 · (최소화했을 때) 재생 · 최소화 · 닫기 / 아래: 항목 안과 같은 조작부 + 이전 · 다음 · 섞기
     const head = mk('div', 'mp-head');
-    title = mk('button', 'mp-title'); title.type = 'button'; title.title = '이 항목으로 가기';
+    title = mk('button', 'mp-title'); title.type = 'button'; title.title = txt('app.media.go_item');
     title.onclick = () => { if (performance.now() - dragEnd < 400) return; const it = queue[order[at]]; if (it?.nodeId != null) openHit({ id: it.nodeId, parent_id: it.parentId }); };
     count = mk('span', 'mp-count');
-    miniPlay = mediaBtn('재생 · 일시정지', toggle, { icon: 'play', cls: 'mp-miniplay' });
-    miniBtn = mediaBtn('최소화', () => setMini(!mini), { icon: 'mini' });
-    listBtn = mediaBtn('재생 목록', () => setList(!listOpen), { icon: 'queue', cls: 'mp-list' });
+    miniPlay = mediaBtn(txt('app.media.play_pause'), toggle, { icon: 'play', cls: 'mp-miniplay' });
+    miniBtn = mediaBtn(txt('app.media.minimize'), () => setMini(!mini), { icon: 'mini' });
+    listBtn = mediaBtn(txt('app.media.playlist'), () => setList(!listOpen), { icon: 'queue', cls: 'mp-list' });
     // 막대 ↔ 항목 안: 같은 곡을 위치 · 구간 반복 · 목록 그대로 넘겨요
-    toNodeBtn = mediaBtn('항목 안에서 재생', toNode, { icon: 'toNode', cls: 'mp-swap' }); toNodeBtn.hidden = true;
-    toBarBtn = mediaBtn('막대에서 재생', toBar, { icon: 'toBar', cls: 'mp-swap' });
-    head.append(title, count, miniPlay, toNodeBtn, toBarBtn, listBtn, miniBtn, mediaBtn('닫기', close, { icon: 'close' }));
-    shuffleBtn = mediaBtn('전체 섞기', () => setShuffle(!shuffled), { icon: 'shuffle', cls: 'mp-list' });
+    toNodeBtn = mediaBtn(txt('app.media.play_in_item'), toNode, { icon: 'toNode', cls: 'mp-swap' }); toNodeBtn.hidden = true;
+    toBarBtn = mediaBtn(txt('app.media.play_in_bar'), toBar, { icon: 'toBar', cls: 'mp-swap' });
+    head.append(title, count, miniPlay, toNodeBtn, toBarBtn, listBtn, miniBtn, mediaBtn(txt('common.close'), close, { icon: 'close' }));
+    shuffleBtn = mediaBtn(txt('app.media.shuffle_all'), () => setShuffle(!shuffled), { icon: 'shuffle', cls: 'mp-list' });
     ctl = mediaControls(media, {
       modes: ['off', 'all', 'one'],
-      prev: mediaBtn('이전', () => (media.currentTime > 3 || at <= 0 ? (media.currentTime = 0) : go(at - 1)), { icon: 'prev', cls: 'mp-list' }),
-      next: mediaBtn('다음', () => (at + 1 < order.length ? go(at + 1) : ctl.st.repeat !== 'off' ? go(0) : null), { icon: 'next', cls: 'mp-list' }),
+      prev: mediaBtn(txt('app.media.prev'), () => (media.currentTime > 3 || at <= 0 ? (media.currentTime = 0) : go(at - 1)), { icon: 'prev', cls: 'mp-list' }),
+      next: mediaBtn(txt('app.media.next'), () => (at + 1 < order.length ? go(at + 1) : ctl.st.repeat !== 'off' ? go(0) : null), { icon: 'next', cls: 'mp-list' }),
       extra: [shuffleBtn],
+      download: () => { const it = queue[order[at]]; if (it) downloadAttachment(it.url, it.label || it.url.split('/').pop()); }, // 지금 곡
     });
     // 재생 목록: 지금 순서(섞었으면 섞인 순서)대로, 누르면 그 곡으로
-    listEl = mk('ol', 'mp-queue'); listEl.setAttribute('aria-label', '재생 목록');
+    listEl = mk('ol', 'mp-queue'); listEl.setAttribute('aria-label', txt('app.media.playlist'));
     listEl.addEventListener('click', (e) => { const li = e.target.closest('[data-at]'); if (li) playAt(+li.dataset.at); });
     bar.append(media, head, ctl.box, listEl);
     ctl.box.addEventListener('click', persist); // 반복을 바꾸면 기억
     document.body.append(bar);
     media.addEventListener('play', () => {
-      miniPlay.innerHTML = MICON.pause;
+      miniPlay.innerHTML = MEDIA_ICONS.pause;
       paintNow();
       for (const el of document.querySelectorAll('#tree audio, #tree video, #titleatt audio, #titleatt video')) if (!el.paused) el.pause();
     });
-    media.addEventListener('pause', () => { miniPlay.innerHTML = MICON.play; paintNow(); save(true); });
+    media.addEventListener('pause', () => { miniPlay.innerHTML = MEDIA_ICONS.play; paintNow(); save(true); });
     media.addEventListener('timeupdate', () => {
       if (Math.abs(media.currentTime - lastSave) >= 2) save();
       if (Math.abs(media.currentTime - lastMirror) >= 1) mirror();
@@ -384,50 +407,28 @@ const player = (() => {
   // 위쪽(제목 줄)을 끌어 옮기면 놓은 곳에서 가까운 화면 모서리로 붙어요 (다음에도 그 모서리에)
   function startDrag(e) {
     if (e.button !== 0 || e.target.closest('.mp-btn')) return;
-    const r = bar.getBoundingClientRect(), sx = e.clientX, sy = e.clientY;
-    let moved = false;
-    const move = (ev) => {
-      const dx = ev.clientX - sx, dy = ev.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) < 5) return; // 살짝 누른 건 그냥 누르기 (제목 → 그 항목으로)
-      moved = true;
-      bar.classList.add('dragging');
-      const x = Math.min(Math.max(0, r.left + dx), innerWidth - r.width), y = Math.min(Math.max(0, r.top + dy), innerHeight - r.height);
-      Object.assign(bar.style, { left: `${x}px`, top: `${y}px`, right: 'auto', bottom: 'auto' });
-    };
-    const up = (ev) => {
-      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
-      if (ev.type === 'pointerup') move(ev); // 놓은 자리까지 (마지막 움직임이 덜 왔을 수도)
-      if (!moved) return;
+    dragCorner(e, bar, (c) => {
       dragEnd = performance.now(); // 끌기를 마친 뒤의 클릭(제목 누르기)은 무시
-      const b = bar.getBoundingClientRect(), cx = b.left + b.width / 2, cy = b.top + b.height / 2;
-      snap((cy < innerHeight / 2 ? 't' : 'b') + (cx < innerWidth / 2 ? 'l' : 'r'), b);
-    };
-    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
-  }
-  function snap(c, from) {
-    corner = c; bar.dataset.corner = c;
-    bar.classList.remove('dragging');
-    bar.style.left = bar.style.top = bar.style.right = bar.style.bottom = '';
-    try { localStorage.setItem('outliner.mplayer.corner', c); } catch {}
-    const to = bar.getBoundingClientRect(); // 놓은 자리에서 모서리까지 튕기듯 미끄러지게
-    bar.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }], { duration: 340, easing: 'cubic-bezier(.3,1.32,.5,1)' });
+      corner = bar.dataset.corner = c;
+      writeLocal('outliner.mplayer.corner', c);
+    });
   }
   // 최소화: 제목 · 재생 · 펼치기 · 닫기만 남긴 작은 막대 (재생은 계속, 다음에도 그 모양으로)
   function setMini(on) {
     mini = on;
     bar.classList.toggle('mini', on);
-    miniBtn.innerHTML = MICON[on ? 'expand' : 'mini'];
-    miniBtn.title = on ? '펼치기' : '최소화'; miniBtn.setAttribute('aria-label', miniBtn.title);
-    try { localStorage.setItem('outliner.mplayer.mini', on ? '1' : '0'); } catch {}
+    miniBtn.innerHTML = MEDIA_ICONS[on ? 'expand' : 'mini'];
+    miniBtn.title = on ? txt('app.media.expand') : txt('app.media.minimize'); miniBtn.setAttribute('aria-label', miniBtn.title);
+    writeLocal('outliner.mplayer.mini', on ? '1' : '0');
   }
   // 목록에서 지금 곡 자리의 재생 · 멈춤 표시만 바꿈
   function paintNow() {
-    if (miniPlay) miniPlay.innerHTML = MICON[cur().paused ? 'play' : 'pause'];
-    const n = listEl?.querySelector('[aria-current] .mp-qnum'); if (n) n.innerHTML = MICON[cur().paused ? 'pause' : 'play'];
+    if (miniPlay) miniPlay.innerHTML = MEDIA_ICONS[cur().paused ? 'play' : 'pause'];
+    const n = listEl?.querySelector('[aria-current] .mp-qnum'); if (n) n.innerHTML = MEDIA_ICONS[cur().paused ? 'pause' : 'play'];
   }
   function setList(on) {
     listOpen = on;
-    try { localStorage.setItem('outliner.mplayer.list', on ? '1' : '0'); } catch {}
+    writeLocal('outliner.mplayer.list', on ? '1' : '0');
     paint();
   }
   function paintList() {
@@ -440,9 +441,9 @@ const player = (() => {
       const b = mk('button', 'mp-qitem'); b.type = 'button'; b.dataset.at = i;
       if (i === at) b.setAttribute('aria-current', 'true');
       const num = mk('span', 'mp-qnum');
-      if (i === at) num.innerHTML = MICON[cur().paused ? 'pause' : 'play']; else num.textContent = i + 1;
+      if (i === at) num.innerHTML = MEDIA_ICONS[cur().paused ? 'pause' : 'play']; else num.textContent = i + 1;
       const name = mk('span', 'mp-qname'); name.textContent = it.label;
-      const kind = mk('span', 'mp-qkind'); kind.textContent = it.kind === 'video' ? '영상' : '';
+      const kind = mk('span', 'mp-qkind'); kind.textContent = it.kind === 'video' ? txt('common.kind_video') : '';
       b.append(num, name, kind); li.append(b);
       return li;
     }));
@@ -483,7 +484,7 @@ const player = (() => {
   function toNode() {
     const it = queue[order[at]];
     const el = it && inlineEl(it.url);
-    if (!el) { toNodeBtn.hidden = true; return toast('이 곡의 항목이 지금 화면에 없어요'); }
+    if (!el) { toNodeBtn.hidden = true; return toast(txt('app.media.track_not_on_screen')); }
     el.closest('.att-audio, .att-vid')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     el.play().catch(() => {});
   }
@@ -576,15 +577,12 @@ const player = (() => {
   // 새로고침해도 이어지게: 재생 목록 · 지금 곡 · 섞기 · 반복을 이 브라우저에 기억 (위치는 곡마다 DB에 따로 저장돼요)
   const SESSION = 'outliner.mplayer.session';
   function persist() {
-    try {
-      if (!queue.length) localStorage.removeItem(SESSION);
-      else localStorage.setItem(SESSION, JSON.stringify({ queue, order, at, shuffled, repeat: ctl?.st.repeat || 'off', src: source ? source.id : undefined }));
-    } catch {}
+    if (!queue.length) dropLocal(SESSION);
+    else writeJson(SESSION, { queue, order, at, shuffled, repeat: ctl?.st.repeat || 'off', src: source ? source.id : undefined });
   }
   // 앱을 열 때 지난번 재생 막대를 그대로 띄워요 — 브라우저가 저절로 소리 내는 것을 막아서, 멈춘 채로 그 위치에 두고 ▶로 이어서
   async function restore() {
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(SESSION) || 'null'); } catch {}
+    const saved = readJson(SESSION);
     if (!saved?.queue?.length || !saved.order?.length || !(saved.at >= 0 && saved.at < saved.order.length)) return;
     if (bar && !bar.hidden) return; // 그새 재생을 시작함
     await mediaPosReady;
@@ -644,11 +642,10 @@ const player = (() => {
   };
 })();
 player.restore();
-/** 북마크 링크로 열기: 화면에 그 파일의 플레이어가 있으면 거기서, 없으면 아래 재생 막대에서 — 그 시간부터 재생 */
+/** 북마크 링크로 열기: 화면에 그 파일의 플레이어가 있으면 거기서(스크롤하지 않아요), 없으면 아래 재생 막대에서 — 그 시간부터 재생 */
 function openMediaAt(url, t) {
   const card = mediaEls.get(url), el = card?.isConnected ? (card.matches('audio, video') ? card : card.querySelector('audio, video')) : null;
-  if (!el) return player.jump(url, t);
-  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (!el) return player.jump(url, t); // 화면은 그대로 두고 재생만 (링크를 누른 자리에서 계속 읽게)
   const go = () => mediaPosReady.then(() => { el.currentTime = t; el.play().catch(() => {}); }); // 마지막 재생 위치로 이어 가기보다 나중에
   if (el.readyState >= 1) go(); else el.addEventListener('loadedmetadata', go, { once: true });
 }
@@ -663,7 +660,7 @@ function fileItem(url, node = null) {
 /** 항목 아래 모든 하위 항목의 오디오 · 영상 → 재생 목록 (화면 순서대로) */
 async function mediaUnder(id) {
   await flushAll();
-  const r = await http(`/api/subtree?root=${ck(id)}`);
+  const r = await read('subtree', { root: ck(id) });
   const byParent = new Map();
   for (const n of r.nodes || []) { const k = n.parent_id ?? null; (byParent.get(k) || byParent.set(k, []).get(k)).push(n); }
   for (const list of byParent.values()) list.sort((a, b) => a.position - b.position);
@@ -680,9 +677,9 @@ async function mediaUnder(id) {
 async function playUnder(shuffle) {
   const id = pal.prevId ?? state.focusId ?? state.zoom;
   const items = await mediaUnder(id);
-  if (!items.length) return toast('이 항목의 하위에는 오디오 · 영상이 없어요');
+  if (!items.length) return toast(txt('app.media.no_media_below'));
   player.play(items, { shuffle, from: { id } });
-  toast(`${shuffle ? '섞어서' : '차례로'} ${items.length}개 재생`);
+  toast(txt('app.media.playing', { v1: shuffle ? txt('app.media.shuffled') : txt('app.media.in_order'), n: items.length }));
 }
 
-export { mediaPos, mediaPosReady, posTimers, saveMediaPos, mediaEls, reuseMedia, mediaWithPos, mediaCtl, MSVG, MICON, mediaBtn, mediaLoops, loadLoops, saveLoops, addLoop, removeLoop, REPEAT_NAME, mediaControls, inlinePlayer, player, openMediaAt, fileItem, mediaUnder, playUnder };
+export { mediaPos, mediaPosReady, posTimers, saveMediaPos, mediaEls, reuseMedia, mediaWithPos, mediaCtl, mediaBtn, mediaLoops, loadLoops, saveLoops, addLoop, removeLoop, REPEAT_NAME, mediaControls, inlinePlayer, videoZoom, player, openMediaAt, fileItem, mediaUnder, playUnder };

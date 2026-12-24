@@ -1,8 +1,9 @@
 """파일은 명령 셋: import(가져오기) · export(내보내기) · file(첨부 관리).
 export 창: 문서(Markdown · 텍스트 · JSON · PDF) + 백업(전체 백업 · DB만). 백업 DB는 빈 공간 · 검색 색인 없이 작게, 가져오면 검색도 돼요.
-import: 백업이 아닌 ZIP(첨부 파일 ZIP)은 풀어서 첨부로. 예전 명령 이름(af · backup-all · export-pdf)의 단축키 · 즐겨찾기는 새 이름으로.
+import: 백업이 아닌 ZIP은 압축 파일 첨부로. 예전 명령 이름(af · backup-all · export-pdf)의 단축키 · 즐겨찾기는 새 이름으로.
 사용: python3 tests/files_io_test.py <앱 포트>"""
 import io, sqlite3, sys, tempfile, zipfile, requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 B = f"http://127.0.0.1:{sys.argv[1]}"
@@ -43,16 +44,17 @@ with sync_playwright() as p:
     br = p.chromium.launch(); pg = br.new_page(viewport={"width": 1100, "height": 800})
     pg.goto(f"{B}/#{root}"); pg.wait_for_selector(f'#tree .text[data-id="{base}"]'); pg.wait_for_timeout(400)
     def cmd(name):
-        pg.keyboard.press("Control+/"); pg.wait_for_selector(".cmdl-find"); pg.keyboard.type(name); pg.wait_for_timeout(300)
+        pg.keyboard.press("Control+/"); pg.wait_for_selector(".cmdl-dlg [data-f=search]"); pg.keyboard.type(name); pg.wait_for_timeout(300)
         return pg.eval_on_selector_all(".cmdl-row .cmdl-name", "els => els.map(e => e.textContent)")
     names = cmd("e")
     check("명령 목록에 예전 이름이 없어요", not {"backup-all", "export-pdf", "af"} & set(names), names)
-    pg.keyboard.press("Escape")
-    pg.click(f'#tree .text[data-id="{base}"]'); pg.keyboard.press("Alt+x"); pg.wait_for_selector(".wfx-dialog h3:text-is('내보내기')")
-    btns = pg.eval_on_selector_all(".wfx-dialog .wfx-btn", "els => els.map(e => e.textContent)")
-    check("⌥X 내보내기: 문서 4 + 백업 2", btns == ["Markdown", "텍스트", "JSON", "PDF…", "전체 백업", "DB만", "취소"], btns)
+    pg.keyboard.press("Escape"); pg.keyboard.press("Escape")  # 첫 Esc는 찾는 글을 지워요
+    pg.wait_for_selector(".cmdl-dlg", state="detached")
+    pg.click(f'#tree .text[data-id="{base}"]'); pg.keyboard.press("Alt+x"); pg.wait_for_selector(".v-prompt [data-f=hit]:has-text('Markdown')")
+    btns = pg.eval_on_selector_all(".v-prompt [data-f=hit] .v-text:first-of-type", "els => els.map(e => e.textContent)")
+    check("⌥X 내보내기: 문서 4 + 백업 2 + 설정", btns == ["Markdown", "텍스트", "JSON", "PDF", "전체 백업", "DB만", "설정"], btns)
     with pg.expect_download() as dl:
-        pg.click(".wfx-dialog .wfx-btn:text-is('전체 백업')")
+        pg.keyboard.type("백업"); pg.wait_for_timeout(300); pg.keyboard.press("Enter")
     check("전체 백업 내려받기", dl.value.suggested_filename.startswith("outliner-full-") and dl.value.suggested_filename.endswith(".zip"), dl.value.suggested_filename)
     # file (예전 af): 내가 정한 단축키 · 즐겨찾기가 그대로
     pg.click(f'#tree .text[data-id="{base}"]'); pg.keyboard.press("Alt+Shift+Q"); pg.wait_for_selector(".wfx-dialog h3:has-text('첨부 파일')", timeout=5000)
@@ -60,13 +62,13 @@ with sync_playwright() as p:
     pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
     favs = pg.evaluate("import('/commands.js').then((P) => P.cmdPrefs.favs)")
     check("즐겨찾기도 새 이름으로 (af · export-pdf → file · export)", favs == ["file", "export"], favs)
-    # import: 첨부 파일 ZIP → 풀어서 커서 항목 아래에
+    # import: 백업이 아닌 ZIP → 압축 파일 하나로 커서 항목 아래에
     pg.click(f'#tree .text[data-id="{base}"]'); pg.keyboard.press("End")
     pg.keyboard.press("Alt+i"); pg.wait_for_timeout(300)
     pg.set_input_files("#importfile", zpath); pg.wait_for_timeout(2000)
     kids = [n["content"] for n in requests.get(f"{B}/api/children?parent={root}&limit=20").json()["nodes"]]
-    check("첨부 ZIP을 넣으면 안의 이미지가 첨부로 (txt · 숨김 파일은 건너뛰기)", any(k.startswith("![점](/files/") for k in kids) and not any("메모" in k for k in kids), kids)
-    check("알림: 몇 개 넣고 몇 개 건너뛰었는지", "1개를 첨부로" in pg.inner_text("#toast") and "건너뛰었어요" in pg.inner_text("#toast"), pg.inner_text("#toast"))
+    check("첨부 ZIP을 넣으면 압축 파일 첨부로 (안의 파일은 카드에서 꺼내요 — zip_test)", any(k.startswith("![") and k.endswith(".zip)") for k in kids) and pg.locator(".att-zip").count() == 1, kids)
+    check("알림: 몇 개 첨부했는지", "1개 첨부했어요" in pg.inner_text("#toast"), pg.inner_text("#toast"))
     # import: 작게 만든 백업 DB를 가져오는 창 → 아래에 추가(그 DB의 항목을 더해요)하면 검색도 돼요 (색인은 넣을 때 다시 만들어요)
     pg.set_input_files("#importfile", f.name); pg.wait_for_selector(".pdf-dlg:has-text('DB 파일 가져오기')")
     check("백업 DB를 넣으면 아래에 추가 · 대체하기 창", pg.locator(".pdf-dlg .pdf-btn", has_text="대체하기").count() == 1)

@@ -1,5 +1,6 @@
 """선택 막대의 명령 단추: 명령(플러그인)이 selection으로 스스로 올려요 — 앱에 박힌 단추 없음. 사용: python3 tests/selbar_test.py <앱 포트>"""
 import sys, requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 B = f"http://127.0.0.1:{sys.argv[1]}"
@@ -26,7 +27,7 @@ with sync_playwright() as p:
     pg.click("#sel-cmds button:text-is('외치기')"); pg.wait_for_timeout(200)
     check("단추를 누르면 그 명령 실행", pg.evaluate("window.__shout") == 1)
     pg.click("#sel-cmds button:text-is('합치기')"); pg.wait_for_selector(".wfx-dialog h3:has-text('항목 합치기')")
-    check("'합치기' → join 창 (고른 항목 그대로)", "선택한 항목 3개" in pg.inner_text(".wfx-dialog h3"), pg.inner_text(".wfx-dialog h3"))
+    check("'합치기' → join 창 (고른 항목 그대로)", "고른 3개" in pg.inner_text(".wfx-dialog h3"), pg.inner_text(".wfx-dialog h3"))
     br.close()
 print("\n" + ("모두 통과" if not fails else f"실패 {len(fails)}개: {fails}"))
 sys.exit(1 if fails else 0)

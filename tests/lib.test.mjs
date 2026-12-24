@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { splitHighlightRegex, parseQuery, splitHighlight, parsePaste, dropZone, dropTarget, movesIntoSelf, chInsert, chRemove } from '../src/static/lib.js';
+// 화면과 무관한 순수 함수 모듈들을 한데 (lib · markdown · pdfexport · captions)
+const pure = async () => Object.assign({}, ...(await Promise.all(['lib', 'markdown', 'pdfexport', 'captions'].map((m) => import(`../src/static/${m}.js`)))));
 
 // 검색어 파서
 assert.deepEqual(parseQuery('회의 "a b" -메모 -"x y" c'), { pos: ['회의', 'a b', 'c'], neg: ['메모', 'x y'], exact: ['a b', 'x y'] });
@@ -59,7 +61,7 @@ console.log('lib.test.mjs 통과');
 
 // ---- 첨부 · PDF 내보내기 ----
 {
-  const { fileTokens, buildPdfHtml } = await import('../src/static/lib.js');
+  const { fileTokens, buildPdfHtml } = await pure();
   const tk = fileTokens('앞 ![사진](/files/0123456789abcdef01234567.png) 뒤 [문서](/files/0123456789abcdef01234568.pdf) [영상](/files/0123456789abcdef01234569.mp4)');
   assert.deepEqual(tk.map((t) => t.kind), ['image', 'pdf', 'video']);
   assert.equal(fileTokens('[x](http://a/files/1.png)').length, 0);
@@ -85,7 +87,10 @@ console.log('lib.test.mjs 통과');
 }
 
 // ---- 붙여넣기 링크 / 마크다운 링크 ----
-import { linkifyPaste, mdLinks, buildPdfHtml as _pdf } from '../src/static/lib.js';
+import { linkifyPaste } from '../src/static/lib.js';
+import { mdLinks } from '../src/static/markdown.js';
+import { buildPdfHtml as _pdf } from '../src/static/pdfexport.js';
+
 const fakeDoc = (links) => ({ querySelectorAll: () => links.map(([label, href]) => ({ getAttribute: () => href, textContent: label })) });
 const lp = (plain, links) => linkifyPaste(plain, '<a href="x">', () => fakeDoc(links));
 assert.equal(lp('문서 보기와 설명', [['문서 보기', 'https://a.com/x?y=1#z']]), '[문서 보기](https://a.com/x?y=1#z)와 설명');
@@ -97,14 +102,14 @@ assert.equal(lp('괄호', [['괄호', 'https://a.com/(x)']]), '괄호'); // 주�
 assert.equal(linkifyPaste('그냥 글', ''), '그냥 글');
 assert.equal(linkifyPaste('그냥 글', '<p>링크 없음</p>'), '그냥 글');
 assert.deepEqual(mdLinks('앞 [a b](https://x.com/p#q) 뒤 [x](/files/a.png) [ ] 체크'), [{ index: 2, end: 26, label: 'a b', url: 'https://x.com/p#q' }]);
-assert.deepEqual(mdLinks('![이미지](https://x.com/a.png)').length, 1); // (첨부 표시는 앱이 먼저 따로 처리해요)
+assert.equal(mdLinks('![이미지](https://x.com/a.png)').length, 0); // 느낌표 링크는 임베드라 링크가 아니에요
 const pdfHtml = _pdf([{ content: '링크 [문서](https://a.com/?a=1&b=2) 와 <b>', children: [] }]);
 assert.ok(pdfHtml.includes('<a href="https://a.com/?a=1&amp;b=2">문서</a>') && pdfHtml.includes('&lt;b&gt;'), 'PDF에서 링크 변환 + 이스케이프');
 console.log('링크 단위 검사 통과');
 
 // ---- PDF 내보내기: 마크다운 서식 ----
 {
-  const { mdInline, mdBlock, buildPdfHtml } = await import('../src/static/lib.js');
+  const { mdInline, mdBlock, buildPdfHtml } = await pure();
   assert.equal(mdInline('**굵게** *기울임* _이것_ `a*b*` ~~취소~~ ==형광=='), '<b>굵게</b> <i>기울임</i> <i>이것</i> <code>a*b*</code> <s>취소</s> <mark style="background:#fefac3">형광</mark>');
   assert.equal(mdInline('snake_case_name 2*3*4 ** 띄움 ** <b>'), 'snake_case_name 2*3*4 ** 띄움 ** &lt;b&gt;', '짝 없는 기호·낱말 속 _·* 는 그대로');
   assert.deepEqual(mdBlock('## 제목'), { kind: 'h', level: 2, text: '제목' });
@@ -120,7 +125,7 @@ console.log('링크 단위 검사 통과');
 
 // ---- 편집 화면 마크다운 조각 ----
 {
-  const { mdSegments } = await import('../src/static/lib.js');
+  const { mdSegments } = await pure();
   const join = (r) => r.segs.map((x) => x.t).join('');
   const r1 = mdSegments('**굵게** *기울* `a*b*` ~~취소~~ ==형광==');
   assert.equal(join(r1), '**굵게** *기울* `a*b*` ~~취소~~ ==형광==', '글자는 그대로');
@@ -136,13 +141,13 @@ console.log('링크 단위 검사 통과');
 
 // ---- 형광펜 색 (이름 · 헥스) ----
 {
-  const { mdSegments, mdInline } = await import('../src/static/lib.js');
+  const { mdSegments, mdInline } = await pure();
   const r = mdSegments('=={red}빨강== =={ff8800}주황== #태그');
   assert.ok(r.segs.some((x) => x.k === 'hl' && x.bg === '#f3cddc' && x.t === '빨강'), '예전 red는 분홍(Gem 팔레트)으로');
   assert.ok(r.segs.some((x) => x.k === 'hl' && x.bg === '#ff8800' && x.t === '주황'));
   assert.ok(mdSegments('==노랑==').segs.some((x) => x.bg === '#fefac3'), '색 표시가 없으면 노랑');
   assert.equal(r.segs.map((x) => x.t).join(''), '=={red}빨강== =={ff8800}주황== #태그');
-  assert.ok(!(mdSegments('=={#ff8800}태그==')?.segs ?? []).some((x) => x.bg), '#이 붙으면 태그로 봐요 (색 아님)');
+  assert.ok(!(mdSegments('=={#ff8800}태그==')?.segs ?? []).some((x) => x.bg === '#ff8800'), '#이 붙으면 태그로 봐요 (색이 아니라 그냥 노랑)');
   const r2 = mdSegments('=={ff8800}샵없이== =={0F0}짧게==');
   assert.deepEqual(r2.segs.filter((x) => x.bg).map((x) => x.bg + ':' + x.t), ['#ff8800:샵없이', '#00ff00:짧게'], '# 없는 헥스도');
   assert.equal(mdInline('=={ff8800}주황=='), '<mark style="background:#ff8800">주황</mark>');
@@ -152,9 +157,43 @@ console.log('링크 단위 검사 통과');
 
 // 재생 시간 (오디오 · 영상 조작부 · 북마크)
 {
-  const { fmtTime, parseTime } = await import('../src/static/lib.js');
+  const { fmtTime, parseTime } = await pure();
   assert.equal(fmtTime(12.5), '0:12'); assert.equal(fmtTime(3723), '1:02:03'); assert.equal(fmtTime(NaN), '0:00');
   assert.equal(parseTime('1:23'), 83); assert.equal(parseTime('1:02:03'), 3723); assert.equal(parseTime('95'), 95);
   assert.equal(parseTime('1분 30초'), 90); assert.equal(parseTime('2시간'), 7200); assert.equal(parseTime('abc'), null);
   console.log('재생 시간 단위 검사 통과');
+}
+
+{ // 자막: .srt · .vtt · MP4 안의 글자 자막
+  const { parseCaptions, decodeCaptions, mp4Subtitles, linkParts } = await pure();
+  const c = parseCaptions('﻿1\r\n00:00:01,500 --> 00:00:03,000\r\n첫 <i>줄</i>\r\n둘째\r\n\r\n2\r\n01:00:00,250 --> 01:00:01,000\r\n{\\an8}셋째\r\n');
+  assert.deepEqual(c, [{ t: 1.5, end: 3, text: '첫 줄 둘째' }, { t: 3600.25, end: 3601, text: '셋째' }]);
+  assert.equal(parseCaptions('WEBVTT\n\n00:05.000 --> 00:06.000 align:start\nhi\n')[0].t, 5);
+  assert.equal(decodeCaptions(new Uint8Array([0xc7, 0xd1])), '한'); // EUC-KR
+  // 작은 MP4를 손으로: 자막 트랙 1개 (timescale 1000, 칸 3개 — 빈 칸 · '안녕' · 'hi'), 첫 칸은 1초
+  const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], tag = (s) => [...s].map((x) => x.charCodeAt(0));
+  const box = (t, ...b) => { const body = b.flat(); return [...u32(body.length + 8), ...tag(t), ...body]; };
+  const utf = (s) => { const x = [...new TextEncoder().encode(s)]; return [0, x.length, ...x]; };
+  const samples = [[0, 0], utf('안녕'), utf('hi')], ftyp = box('ftyp', tag('isom'), u32(0));
+  const moovOf = (off) => box('moov', box('mvhd', u32(0), u32(0), u32(0), u32(1000)), box('trak',
+    box('mdia', box('mdhd', u32(0), u32(0), u32(0), u32(1000), u32(0), [0x2d, 0xf2, 0, 0]), box('hdlr', u32(0), u32(0), tag('sbtl')),
+      box('minf', box('stbl', box('stsd', u32(0), u32(1), u32(16), tag('tx3g'), u32(0)), box('stts', u32(0), u32(2), u32(1), u32(1000), u32(2), u32(500)),
+        box('stsz', u32(0), u32(0), u32(3), ...samples.map((s) => u32(s.length))), box('stsc', u32(0), u32(1), u32(1), u32(3), u32(1)), box('stco', u32(0), u32(1), u32(off)))))));
+  const off = ftyp.length + moovOf(0).length;
+  const file = new Uint8Array([...ftyp, ...moovOf(off), ...samples.flat()]);
+  const tracks = await mp4Subtitles(async (a, b) => file.subarray(a, b));
+  assert.equal(tracks.length, 1); assert.equal(tracks[0].lang, 'kor');
+  assert.deepEqual(tracks[0].cues, [{ t: 1, end: 1.5, text: '안녕' }, { t: 1.5, end: 2, text: 'hi' }]);
+  assert.deepEqual(await mp4Subtitles(async (a, b) => new Uint8Array(32).fill(65).subarray(a, b)), []); // MP4가 아니면 빈 목록
+  console.log('자막 읽기 검사 통과');
+}
+
+{ // 링크 나누기: 이어 붙이면 글 그대로
+  const { linkParts } = await pure();
+  const t = '앞 [이름](https://a.b/c#d) 뒤 ![그림](/files/0123456789abcdef01234567.png) 끝';
+  const p = linkParts(t);
+  assert.equal(p.map((x) => x.t).join(''), t);
+  assert.deepEqual(p.filter((x) => x.k === 'ltext' || x.k === 'lfile').map((x) => x.t), ['이름', '그림']);
+  assert.equal(linkParts('그냥 글'), null); assert.equal(linkParts('[아님](없음)'), null);
+  console.log('링크 나누기 검사 통과');
 }

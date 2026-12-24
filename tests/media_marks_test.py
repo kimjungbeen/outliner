@@ -1,6 +1,7 @@
 """오디오 · 영상 북마크: 만들기 · 위치 막대 눈금 · 목록(가기 · 이름 · 시간 고치기 · 지우기) · 링크로 열기 · 북마크 찾기 · 아래 재생 막대 · JSON 내보내기/가져오기.
 사용: python3 tests/media_marks_test.py <앱 포트>"""
 import json, struct, sys, requests
+import _routes  # noqa: F401 — 예전 항목 주소 → /api/read · /api/apply (tests/_routes.py)
 from playwright.sync_api import sync_playwright
 
 B = f"http://127.0.0.1:{sys.argv[1]}"
@@ -74,6 +75,10 @@ with sync_playwright() as p:
     pg.locator(f"{card} .att-pdfmarkrow", has_text="도입").locator("[aria-label='북마크 지우기']").click()
     pg.wait_for_selector("text=지울까요"); pg.keyboard.press("Enter"); pg.wait_for_timeout(500)
     check("지우기는 한 번 더 묻고 지움", [m["name"] for m in store()[URL]] == ["후렴"], store())
+    pg.evaluate("navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }")
+    pg.locator(f"{card} .att-pdfmarkrow", has_text="후렴").locator("[aria-label='링크 복사']").click(); pg.wait_for_timeout(300)
+    copied = pg.evaluate("window.__copied || ''")
+    check("북마크 칸의 링크 복사 = [이름](주소) (느낌표 없이)", copied.startswith("[후렴](http") and "media=" in copied and copied.endswith(")"), copied)
     # 링크로 열기: 다른 화면에서 열어도 그 화면으로 가서 그 시간부터
     mid = store()[URL][0]["id"]
     pg.goto(f"{B}/#"); pg.wait_for_selector("#tree .text")
@@ -89,14 +94,15 @@ with sync_playwright() as p:
     check("화면에 없으면 아래 재생 막대가 그 시간부터", st and 20 <= st[0] < 23 and not st[1] and not st[2], st)
     check("재생 막대에도 북마크 단추 · 눈금", pg.locator(".mplayer .mp-markbtn").count() == 1 and pg.locator(".mplayer .mp-tick").count() == 1)
     pg.evaluate("document.querySelector('.mplayer video').pause()")
-    # 북마크 찾기 (bookmarks): 오디오도 나와요
-    pg.evaluate("import('/marks.js').then((M) => M.openMarkFinder())"); pg.wait_for_selector(".markfind-row")
-    row = pg.locator(".markfind-row", has_text="후렴")
+    # jump의 '파일 북마크': 오디오도 나와요
+    pg.click("#tree .text >> nth=0"); pg.keyboard.press("ControlOrMeta+/"); pg.wait_for_selector(".cmdl-dlg [data-f=search]"); pg.keyboard.type("jump"); pg.wait_for_timeout(150); pg.keyboard.press("Enter")
+    pg.wait_for_selector(".dlg-ov:not(.out) .palette [data-f=search]"); pg.keyboard.press("Tab"); pg.wait_for_selector("[data-kind=fm]")
+    row = pg.locator("[data-kind=fm]", has_text="후렴")
     check("북마크 찾기에 '오디오 · 이름 · 파일 · 시간'", row.count() == 1 and "오디오" in row.inner_text() and "0:12" in row.inner_text(), row.all_inner_texts())
     pg.evaluate("navigator.clipboard.writeText = (t) => { window.__copied = t; return Promise.resolve(); }")
-    row.hover(); row.locator(".markfind-link").click(); pg.wait_for_timeout(300)
+    row.hover(); row.locator("[data-f=hit-link]").click(); pg.wait_for_timeout(300)
     copied = pg.evaluate("window.__copied || ''")
-    check("북마크 찾기: 줄의 링크 복사 (그 자리 · 시간으로 열리는 링크)", "media=" in copied and "t=12" in copied and pg.locator(".markfind-row").count() >= 1, copied)
+    check("북마크 찾기: 줄의 링크 복사 (그 자리 · 시간으로 열리는 링크)", copied.startswith("![후렴](") and "media=" in copied and "t=12" in copied and pg.locator("[data-kind=fm]").count() >= 1, copied)
     pg.evaluate("window.__copied = ''"); pg.keyboard.press("ControlOrMeta+c"); pg.wait_for_timeout(300)
     check("북마크 찾기: ⌘C로도 링크 복사", "media=" in pg.evaluate("window.__copied || ''"))
     pg.keyboard.press("Escape"); pg.wait_for_timeout(200)
